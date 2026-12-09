@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 8e222cfdb8243e549451fd7273664061d17e55ec5994199cb46abdc6f6ffc8ff # shrinks to Input { uri: "data:,%+0", payload: Some("%+0") }
 cc 60ad01d0b696b2c02aebacf307b22ae7966d7cb3ee6f84d9a48e63507a155eec # shrinks to Built { bytes: [], content_type: "text/plain", skip_content_type: true, esip6: true }
+cc 8edeec18e76d4104b0c5bd0f3eeb8082e92a2491093fbd82db8aef8b159c5a0d # shrinks to Input { uri: "data:=,", payload: Some("") }

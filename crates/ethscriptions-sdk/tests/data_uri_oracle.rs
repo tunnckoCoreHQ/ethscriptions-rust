@@ -1,6 +1,7 @@
-//! This oracle owns the string that `build_data_uri_with_type` writes, and the
-//! bytes and the content type that `parse_data_uri` reads from a string. It
-//! owns those two functions in `src/encode.rs` and the helpers they reach.
+//! This oracle owns the string that `build_data_uri_with_type` writes, and what
+//! `parse_data_uri` reads from a string: the bytes and the content type, or an
+//! error. It owns those two functions in `src/encode.rs` and the helpers they
+//! reach.
 //!
 //! ```text
 //! build_data_uri_with_type(b"hello world!", "text/plain", &options) // "data:text/plain,hello%20world%21"
@@ -10,6 +11,7 @@
 //! parse_data_uri("data:,%e2%82%AC")    // Ok((the bytes E2 82 AC, "text/plain;charset=US-ASCII"))
 //! parse_data_uri("data:,50%€")         // Err(..), and no panic
 //! parse_data_uri("data:,%+1")          // Err(..), because "+1" is not two hex digits
+//! parse_data_uri("data:foo,x")         // Err(..), because the protocol rejects a type without "/"
 //! ```
 //!
 //! The string `data:,hello%20world%21` reads back as `hello world!`, so what
@@ -18,11 +20,14 @@
 //! parser that gives the two characters to an integer parser reads `%+1` as
 //! the byte 1.
 //!
-//! Three parts decide the result. The header is `data:`, the content type
+//! Four parts decide the result. The header is `data:`, the content type
 //! unless `skip_content_type` is set, then `;rule=esip6` when `esip6` is set.
 //! The form follows the content type: the text form is `,` and the escaped
 //! bytes, and the base64 form is `;base64,` and the base64 of the bytes. An
-//! escape is `%` and two hex digits, and it stands for one byte.
+//! escape is `%` and two hex digits, and it stands for one byte. The protocol
+//! rule is the pattern of the class `DataUri` in the protocol specification,
+//! and strict base64 after `;base64`, as `tests/data_uri_validity_oracle.rs`
+//! states it.
 //!
 //! Built form. For every byte string, content type, and option set, the built
 //! string is the header and then the form of the content type: the text form
@@ -50,24 +55,37 @@
 //! does not panic. The function reads content that other people inscribed, so
 //! a panic stops the caller on text that the caller does not control.
 //!
-//! Escapes. For every string in the text form, each `%` with two hex digits
-//! after it, in either letter case, is that byte, every other byte is itself,
-//! and a `%` without two hex digits after it is an error. A space, a `+`, and a
-//! comma after the first comma are themselves. Decision by Charlike Mike
+//! Protocol rule. For every string that the protocol rule rejects,
+//! `parse_data_uri` returns an error. The protocol specification says that a
+//! transaction creates an ethscription when its input "is a valid data URI".
+//! Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09:
+//! parse_data_uri returns an error for every string that the protocol's data
+//! URI rule rejects. A caller that breaks this law shows content for
+//! `data:foo,x` or `data:;a=,b;base64,!`, and no ethscription holds it.
+//!
+//! Escapes. For every string in the text form, a `%` without two hex digits
+//! after it is an error, also where the protocol rule accepts the string.
+//! Where the rule accepts it, each `%` with two hex digits after it, in either
+//! letter case, is that byte, and every other byte is itself. A space, a `+`,
+//! and a comma after the first comma are themselves. Decision by Charlike Mike
 //! Reagent (GitHub tunnckoCore), 2026-12-09: a panic is a bug, and so is a
 //! sign that is read as a hex digit.
 //!
 //! The model reads only the history. It writes the header, then the form with
-//! an escape table and a base64 writer of its own, and it reads an escape with
-//! a digit table of its own. The first property generates byte strings,
-//! content types, and options, and its constructed histories hold every byte
-//! value, an empty payload, each option, and each base64 padding. The second
+//! an escape table and a base64 writer of its own, it reads an escape with a
+//! digit table of its own, and it decides the protocol rule with the matcher
+//! of `tests/protocol/mod.rs`, which the validity oracle checks against
+//! `is_valid_data_uri`. The first property generates byte strings, content
+//! types, and options, and its constructed histories hold every byte value,
+//! an empty payload, each option, and each base64 padding. The second
 //! property generates strings in the text form from parts, so the payload is
 //! known without a parse, and also base64 strings and arbitrary strings. Its
 //! constructed histories put a `%` before a multi-byte character, before a
-//! sign, and at the end. The driver records the built string and what
-//! `parse_data_uri` returns or the message of its panic. The check compares
-//! the built string and the parse result exactly.
+//! sign, and at the end, and they reach a type without `/`, a newline in the
+//! header, and `;base64` after a comma in a parameter value. The driver
+//! records the built string and what `parse_data_uri` returns or the message
+//! of its panic. The check compares the built string and the parse result
+//! exactly.
 //!
 //! The oracle does not establish the following. A content type with a
 //! parameter, a comma, or the ending `;base64` is not generated, because no
@@ -77,8 +95,14 @@
 //! type that `build_data_uri` detects has no law here. For a string that
 //! build did not write, the oracle predicts the bytes of the text form
 //! only: the content type, the bytes of a base64 payload, and the text of an
-//! error have no law. Generated byte strings hold at most 64 bytes, and
-//! generated payloads at most 16 parts.
+//! error have no law. A string that the protocol rule accepts and that is not
+//! in the text form has no law beyond a return: the protocol reads
+//! `data:;base64,x=y,z` as the parameter `;base64,x=y` and the data `z`, and
+//! `parse_data_uri` reads `x=y,z` as base64 and returns an error. Generated
+//! byte strings hold at most 64 bytes, and generated payloads at most 16
+//! parts.
+
+mod protocol;
 
 use ethscriptions_sdk::encode::{DataUriOptions, build_data_uri_with_type, parse_data_uri};
 use orckales_core::proptest::collection::vec;
@@ -89,10 +113,12 @@ use orckales_core::{
     Histories, HistoryRef, Law, Observer, Oracle, Property, Trace, Verdict, caught, differs,
     oracle_property,
 };
+use protocol::{Matcher, accepts, base64, line};
 
 const BUILT_FORM: &str = "built form";
 const ROUND_TRIP: &str = "round trip";
 const PARSE_RETURNS: &str = "parse returns";
+const PROTOCOL_RULE: &str = "protocol rule";
 const ESCAPES: &str = "escapes";
 
 const TEXT_FORM: &str = "text form";
@@ -112,6 +138,8 @@ const A_SIGN_AFTER_PERCENT: &str = "a sign after a percent";
 const BASE64_STRING: &str = "a base64 string";
 const NOT_A_DATA_URI: &str = "no data prefix";
 const NO_COMMA: &str = "no comma";
+const NO_PROTOCOL_MATCH: &str = "a comma and no match of the protocol pattern";
+const LENIENT_BASE64: &str = "lenient base64 in the protocol match";
 
 /// RFC 2397, section 2: the content type of a data URI that names none.
 const DEFAULT_TYPE: &str = "text/plain;charset=US-ASCII";
@@ -120,10 +148,6 @@ const DEFAULT_TYPE: &str = "text/plain;charset=US-ASCII";
 /// characters of RFC 3986, section 2.3.
 const UNRESERVED: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
 const UPPER_HEX: &[u8; 16] = b"0123456789ABCDEF";
-
-/// RFC 4648, section 4: the base64 alphabet.
-const BASE64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// One call of `build_data_uri_with_type`, and then `parse_data_uri` of its result.
 #[derive(Clone, Debug)]
@@ -247,27 +271,6 @@ fn escape(bytes: &[u8]) -> String {
         text.push('%');
         text.push(char::from(UPPER_HEX[usize::from(byte >> 4)]));
         text.push(char::from(UPPER_HEX[usize::from(byte & 15)]));
-    }
-
-    text
-}
-
-/// RFC 4648, section 4: each group of three bytes is four digits of six bits,
-/// and a last group of one or two bytes is two or three digits and then `=`.
-fn base64(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    for group in bytes.chunks(3) {
-        let bits = group
-            .iter()
-            .fold(0_usize, |bits, &byte| (bits << 8) | usize::from(byte))
-            << (8 * (3 - group.len()));
-
-        for digit in 0..4 {
-            match digit <= group.len() {
-                true => text.push(char::from(BASE64_ALPHABET[(bits >> (18 - 6 * digit)) & 63])),
-                false => text.push('='),
-            }
-        }
     }
 
     text
@@ -491,16 +494,34 @@ enum Payload {
     Error,
 }
 
+/// What the laws owe for one string, beyond a return without a panic.
+enum Due {
+    /// Protocol rule: an error, because the protocol rule rejects the string.
+    Rejected,
+    /// Escapes: the payload of a string in the text form that the protocol
+    /// rule accepts, read as bytes, or an error.
+    Payload(Payload),
+    /// No more: the protocol rule accepts the string, and it is in another form.
+    Returns,
+}
+
 struct Parse;
 
 impl Oracle for Parse {
     type History = Input;
-    type Expected = Option<Payload>;
+    type Expected = Due;
 
-    /// Escapes: the bytes of a payload in the text form. A string in another
-    /// form has no owed payload.
-    fn model(&self, input: &Input, _trace: &Trace) -> Option<Payload> {
-        input.payload.as_deref().map(unescape)
+    /// Protocol rule first, because the escapes owe bytes only for a string
+    /// that the protocol rule accepts.
+    fn model(&self, input: &Input, _trace: &Trace) -> Due {
+        if !accepts(&input.uri) {
+            return Due::Rejected;
+        }
+
+        match input.payload.as_deref() {
+            Some(payload) => Due::Payload(unescape(payload)),
+            None => Due::Returns,
+        }
     }
 
     fn driver(&self, input: &Input, observe: &mut Observer) {
@@ -511,29 +532,31 @@ impl Oracle for Parse {
         }
     }
 
-    fn check(&self, _input: &Input, trace: &Trace, owed: &Option<Payload>) -> Verdict {
-        differs("panic", PARSE_RETURNS, trace.first("panic"), None::<&str>).and(|| {
-            let Some(owed) = owed else {
-                return Verdict::Pass;
-            };
+    fn check(&self, _input: &Input, trace: &Trace, due: &Due) -> Verdict {
+        let payload = trace.first("payload");
 
-            differs("payload", ESCAPES, trace.first("payload"), Some(owed))
+        differs("panic", PARSE_RETURNS, trace.first("panic"), None::<&str>).and(|| match due {
+            Due::Rejected => differs("payload", PROTOCOL_RULE, payload, Some(&Payload::Error)),
+            Due::Payload(owed) => differs("payload", ESCAPES, payload, Some(owed)),
+            Due::Returns => Verdict::Pass,
         })
     }
 
-    fn reached(&self, input: &Input, _trace: &Trace, owed: &Option<Payload>) -> Vec<String> {
+    fn reached(&self, input: &Input, _trace: &Trace, due: &Due) -> Vec<String> {
         let after: Vec<&[u8]> = input
             .payload
             .iter()
             .flat_map(|text| after_percents(text))
             .collect();
-        let decoded = matches!(owed, Some(Payload::Bytes(_)));
+        let decoded = matches!(due, Due::Payload(Payload::Bytes(_)));
         let data_prefix = input.uri.starts_with("data:");
+        let found = line(&input.uri).and_then(Matcher::first_match);
+        let rejected = matches!(due, Due::Rejected);
         let signed = |after: &&[u8]| matches!(after, [b'+', digit] if digit.is_ascii_hexdigit());
 
         entered(&[
             (A_DECODED_ESCAPE, decoded && !after.is_empty()),
-            (A_BROKEN_ESCAPE, *owed == Some(Payload::Error)),
+            (A_BROKEN_ESCAPE, matches!(due, Due::Payload(Payload::Error))),
             (A_CUT_ESCAPE, after.iter().any(|after| after.len() < 2)),
             (
                 NON_ASCII_AFTER_PERCENT,
@@ -546,6 +569,14 @@ impl Oracle for Parse {
             ),
             (NOT_A_DATA_URI, !data_prefix),
             (NO_COMMA, data_prefix && !input.uri.contains(',')),
+            (
+                NO_PROTOCOL_MATCH,
+                data_prefix && input.uri.contains(',') && found.is_none(),
+            ),
+            (
+                LENIENT_BASE64,
+                rejected && found.is_some_and(|found| found.extension),
+            ),
         ])
     }
 }
@@ -649,9 +680,9 @@ oracle_property!(
     Property {
         id: "data-uri-parse",
         law: Law {
-            statement: "For every string, parse_data_uri returns Ok or Err and does not panic. For every string that is `data:`, a media type with no comma and no `;base64` ending, a comma, and a payload, the bytes are the payload with each `%` and two hex digits read as that byte and every other byte as itself, and a `%` without two hex digits after it is an error",
-            authority: "the Result signature of parse_data_uri in src/encode.rs; tests/payload.rs, the tests parse_reverses_build_for_text and parse_rejects_bad_payload_encoding; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: a panic is a bug, and so is a sign that is read as a hex digit",
-            limits: "payloads of at most 16 generated parts; it says nothing about the text of an error, about the content type, or about the bytes of a string with `;base64`",
+            statement: "For every string, parse_data_uri returns Ok or Err and does not panic. For every string that the protocol's data URI rule rejects, it returns Err. For every string that is `data:`, a media type with no comma and no `;base64` ending, a comma, and a payload, a `%` without two hex digits after it is an error, and where the protocol's rule accepts the string, the bytes are the payload with each `%` and two hex digits read as that byte and every other byte as itself",
+            authority: "the Result signature of parse_data_uri in src/encode.rs; tests/payload.rs, the tests parse_reverses_build_for_text and parse_rejects_bad_payload_encoding; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: a panic is a bug, and so is a sign that is read as a hex digit; https://docs.ethscriptions.com/overview/protocol-specification, section How to validate a dataURI, the class DataUri, as tests/data_uri_validity_oracle.rs states it; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: parse_data_uri returns an error for every string that the protocol's data URI rule rejects",
+            limits: "payloads of at most 16 generated parts; it says nothing about the text of an error, about the content type, or about the bytes of a string with `;base64`; a string that the protocol's rule accepts and that is not in the text form has no law beyond a return, such as `data:;base64,x=y,z`, which the protocol accepts and parse_data_uri rejects",
         },
         owns: &["src/encode.rs#parse_data_uri"],
         oracle: Parse,
@@ -665,6 +696,8 @@ oracle_property!(
             .state(BASE64_STRING)
             .state(NOT_A_DATA_URI)
             .state(NO_COMMA)
+            .state(NO_PROTOCOL_MATCH)
+            .state(LENIENT_BASE64)
             .constructed("an escape in each letter case", &[A_DECODED_ESCAPE], |base| {
                 text_form("text/plain", &format!("{}%e2%82%AC", clean(base)))
             })
@@ -700,6 +733,15 @@ oracle_property!(
             })
             .constructed("a media type and no payload", &[NO_COMMA], |base| {
                 other_form(format!("data:{}", base.uri.replace(',', ";")))
+            })
+            .constructed("a type without a slash", &[NO_PROTOCOL_MATCH], |base| {
+                text_form("foo", &clean(base))
+            })
+            .constructed("a newline in the header", &[NO_PROTOCOL_MATCH], |base| {
+                other_form(format!("data:text/plain\n;base64,{}", base64(base.uri.as_bytes())))
+            })
+            .constructed("a comma in a parameter value", &[LENIENT_BASE64], |base| {
+                text_form(";a=", &format!("{};base64,!", clean(base)))
             }),
         work: None,
     }
@@ -708,6 +750,18 @@ oracle_property!(
         PARSE_RETURNS,
         HistoryRef::Constructed("a percent before a multi-byte character"),
         |_, observe| observe.observe("panic", "byte index 3 is not a char boundary"),
+    )
+    .calibrate_trace(
+        "the bytes of a type without a slash",
+        PROTOCOL_RULE,
+        HistoryRef::Constructed("a type without a slash"),
+        |trace, input| trace.replace("payload", unescape(input.payload.as_deref()?)),
+    )
+    .calibrate_trace(
+        "the payload after the first comma",
+        PROTOCOL_RULE,
+        HistoryRef::Constructed("a comma in a parameter value"),
+        |trace, input| trace.replace("payload", unescape(input.payload.as_deref()?)),
     )
     .calibrate_trace(
         "a sign read as a hex digit",

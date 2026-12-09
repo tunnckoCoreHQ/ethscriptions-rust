@@ -9,6 +9,7 @@ use flate2::write::GzEncoder;
 
 use crate::digest::compute_digest;
 use crate::error::ApiError;
+use crate::validate::is_valid_data_uri;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,7 +201,8 @@ pub fn percent_encode_bytes(bytes: &[u8]) -> String {
 ///
 /// Supports `data:[<mediatype>][;base64],<data>` format. A mediatype with
 /// parameters and no type gives `text/plain` and those parameters, and no
-/// mediatype gives `text/plain;charset=US-ASCII`.
+/// mediatype gives `text/plain;charset=US-ASCII`. A string that the
+/// Ethscriptions protocol rejects, as [`is_valid_data_uri`] decides, is an error.
 pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
     let rest = uri
         .strip_prefix("data:")
@@ -229,6 +231,12 @@ pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
     } else {
         percent_decode(data)?
     };
+
+    if !is_valid_data_uri(uri) {
+        return Err(ApiError::internal(
+            "Invalid data URI: the Ethscriptions protocol rejects it",
+        ));
+    }
 
     Ok((bytes, content_type))
 }
