@@ -73,9 +73,15 @@ fn value_to_string(v: &serde_json::Value) -> String {
     }
 }
 
-/// Convert a unix timestamp (seconds) to an ISO 8601 datetime string.
-fn timestamp_to_datetime(timestamp_str: &str) -> String {
-    let ts: i64 = timestamp_str.parse().unwrap_or(0);
+/// Convert a unix timestamp in whole seconds to UTC as `YYYY-MM-DDTHH:MM:SS.000Z`.
+///
+/// A `.0` ending counts as whole. Any other timestamp that is not a whole count
+/// of seconds, or that chrono cannot represent, gives an empty string.
+pub(crate) fn timestamp_to_datetime(timestamp_str: &str) -> String {
+    let Ok(ts) = strip_trailing_dot_zero(timestamp_str).parse::<i64>() else {
+        return String::new();
+    };
+
     let dt = DateTime::<Utc>::from_timestamp(ts, 0);
     match dt {
         Some(d) => d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),

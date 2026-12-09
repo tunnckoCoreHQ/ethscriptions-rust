@@ -5,7 +5,7 @@ use crate::client::{Client, Failure};
 use crate::digest::{compute_bytes_digest, estimate_gas};
 use crate::encode::{parse_data_uri, ungzip_bytes};
 use crate::error::ApiError;
-use crate::normalize::normalize_ethscription;
+use crate::normalize::{normalize_ethscription, timestamp_to_datetime};
 use crate::query::{ListQuery, PulseQuery};
 use crate::types::{
     CheckExistResult, CostBreakdown, CostMeta, DigestResult, EstimateCostResult, Ethscription,
@@ -469,15 +469,6 @@ fn pulse_value_to_string(v: &serde_json::Value) -> String {
     }
 }
 
-fn pulse_timestamp_to_datetime(timestamp: &str) -> String {
-    timestamp
-        .parse::<i64>()
-        .ok()
-        .and_then(|ts| chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0))
-        .map(|dt| dt.to_rfc3339())
-        .unwrap_or_default()
-}
-
 fn normalize_recent_pulse(raw: &RawRecentPulseEvent) -> RecentPulseEvent {
     let block_timestamp = pulse_value_to_string(&raw.block_timestamp);
     let transfer_index = pulse_value_to_string(&raw.transfer_index);
@@ -488,7 +479,7 @@ fn normalize_recent_pulse(raw: &RawRecentPulseEvent) -> RecentPulseEvent {
     };
 
     RecentPulseEvent {
-        block_datetime: pulse_timestamp_to_datetime(&block_timestamp),
+        block_datetime: timestamp_to_datetime(&block_timestamp),
         block_hash: raw.block_blockhash.clone(),
         block_number: pulse_value_to_string(&raw.block_number),
         block_timestamp,
