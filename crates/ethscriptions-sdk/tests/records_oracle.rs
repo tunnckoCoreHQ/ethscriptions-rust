@@ -37,10 +37,11 @@
 //! Which fields. For every record and every selection, the result holds these
 //! fields and no others: each field of the default output that `only` lists,
 //! or all of them when `only` is empty; `event_log_index` only when `with`
-//! names it and the record has one; each field of the default output or of
-//! the upstream record that `with` names, an upstream field with its upstream
-//! value; the transfers, newest first, under each of their two names that
-//! `with` names, when upstream gives a list; and `latest_transfer_hash` and
+//! names it and the record has one; each field of the default output that
+//! `with` names; each field of the upstream record that `with` names and
+//! upstream gives a value that is not `null`, with that value; the
+//! transfers, newest first, under each of their two names that `with` names,
+//! when upstream gives a list; and `latest_transfer_hash` and
 //! `latest_transfer_block` of the newest transfer when `latest_transfer` is
 //! set and a transfer exists. A name in a list is trimmed, and a name that no
 //! record has adds nothing. The doc comments of `Record::select` and
@@ -65,14 +66,13 @@
 //! text, and lists of names from both records, with spaces and unknown names.
 //!
 //! The oracle does not establish the following. The values of the default
-//! output have no law here, so `normalize_ethscription` is not owned. A `with`
-//! field that upstream does not give may be absent or `null`, because no rule
-//! decides it. Two transfers never have the same block, transaction index,
+//! output have no law here, so `normalize_ethscription` is not owned. Two
+//! transfers never have the same block, transaction index,
 //! and log index, and a transfer without a log index is the only one of its
 //! transaction, because no rule orders the others. Every number is a whole
 //! number below 20 million.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use ethscriptions_sdk::normalize::normalize_transfers;
 use ethscriptions_sdk::types::{FieldSelection, RawEthscription, RawTransfer, Record};
@@ -559,9 +559,8 @@ fn given<'a>(selected: &'a Selected, field: &str) -> Option<&'a Value> {
     selected.fields.get(field).filter(|value| !value.is_null())
 }
 
-/// The fields that the two laws owe, each with the law of its value, and the
-/// upstream fields that `with` names and upstream does not give.
-type Owed = (BTreeMap<String, (&'static str, Value)>, BTreeSet<String>);
+/// The fields that the two laws owe, each with the law of its value.
+type Owed = BTreeMap<String, (&'static str, Value)>;
 
 /// Which fields, and one value per field. `normalized` is every field of the
 /// default output with `event_log_index`, and `transfers` are the transfers
@@ -573,7 +572,6 @@ fn owed_fields(
     transfers: &[Value],
 ) -> Owed {
     let mut owed = BTreeMap::new();
-    let mut open = BTreeSet::new();
     let wants = |field: &str| names.with.iter().any(|name| name == field);
     let listed = |field: &String| names.only.is_empty() || names.only.contains(field);
 
@@ -614,15 +612,12 @@ fn owed_fields(
             continue;
         }
 
-        match given(selected, name) {
-            Some(value) => owed.insert(name.clone(), (WHICH_FIELDS, value.clone())),
-            None => open
-                .insert(name.clone())
-                .then_some((WHICH_FIELDS, Value::Null)),
-        };
+        if let Some(value) = given(selected, name) {
+            owed.insert(name.clone(), (WHICH_FIELDS, value.clone()));
+        }
     }
 
-    (owed, open)
+    owed
 }
 
 struct Selection;
@@ -669,12 +664,10 @@ impl Oracle for Selection {
         else {
             return violation("selected", WHICH_FIELDS, "the result is not a JSON object");
         };
-        let (owed, open) = owed_fields(selected, names, normalized, transfers);
+        let owed = owed_fields(selected, names, normalized, transfers);
 
-        let extra = result.iter().find(|(field, value)| {
-            !owed.contains_key(*field) && !(open.contains(*field) && value.is_null())
-        });
-        if let Some((field, _)) = extra {
+        let extra = result.keys().find(|field| !owed.contains_key(*field));
+        if let Some(field) = extra {
             let difference =
                 format!("the result holds `{field}`, which the selection does not give");
             return violation("selected", WHICH_FIELDS, &difference);
@@ -924,9 +917,9 @@ oracle_property!(
     Property {
         id: "record-select",
         law: Law {
-            statement: "For every record and every selection, a field of the default output has the same value in the result as in the default output, and event_log_index has its normalized value. The result holds these fields and no others: each field of the default output that `only` lists, or all of them when `only` is empty; event_log_index only when `with` names it and the record has one; each field of the default output or of the upstream record that `with` names, an upstream field with its upstream value; the transfers, newest first, under `transfers` and `ethscription_transfers` when `with` names them and upstream gives a list; latest_transfer_hash and latest_transfer_block of the newest transfer when latest_transfer is set and a transfer exists. FieldSelection::new reads a list as names between commas and trims each name",
+            statement: "For every record and every selection, a field of the default output has the same value in the result as in the default output, and event_log_index has its normalized value. The result holds these fields and no others: each field of the default output that `only` lists, or all of them when `only` is empty; event_log_index only when `with` names it and the record has one; each field of the default output that `with` names, and each field of the upstream record that `with` names and upstream gives a value that is not null, with that value; the transfers, newest first, under `transfers` and `ethscription_transfers` when `with` names them and upstream gives a list; latest_transfer_hash and latest_transfer_block of the newest transfer when latest_transfer is set and a transfer exists. FieldSelection::new reads a list as names between commas and trims each name",
             authority: "src/normalize.rs, the doc comments of Record::select and FieldSelection::new and the tests test_select_no_filters to test_select_latest_transfer_no_transfers; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: an upstream value for a field of the default output is a bug",
-            limits: "a `with` field that upstream does not give may be absent or null; it says nothing about the values of the default output, which normalize_ethscription computes; lists of at most four names; whole numbers below 20 million",
+            limits: "it says nothing about the values of the default output, which normalize_ethscription computes; lists of at most four names; whole numbers below 20 million",
         },
         owns: &[
             "src/normalize.rs#Record::select",
@@ -1130,6 +1123,17 @@ oracle_property!(
             result.insert("current_owner".to_string(), json!(""));
         }),
     )
+    .calibrate_trace(
+        "a null for an owner that upstream does not give",
+        WHICH_FIELDS,
+        HistoryRef::Constructed("an owner and a log index that upstream does not give"),
+        |trace, _| {
+            change(trace, |result| {
+                result.insert("previous_owner".to_string(), Value::Null);
+            })
+        },
+    )
+    .with_difference("the result holds `previous_owner`")
     .calibrate_trace(
         "names that keep their spaces",
         WHICH_FIELDS,

@@ -384,7 +384,8 @@ impl Record {
     ///
     /// - `only`: keep only these fields from the normalized output
     /// - `with`: add extra fields. A field of the normalized output keeps its
-    ///   normalized value, and any other field comes from the raw upstream data
+    ///   normalized value, any other field comes from the raw upstream data,
+    ///   and a field that neither has, or that is `null` upstream, is left out
     ///
     /// Special handling:
     /// - `ethscription_transfers`: normalized through `normalize_transfers()` when requested
@@ -456,15 +457,11 @@ impl Record {
                 continue;
             }
 
-            if key == "event_log_index" && !result.contains_key(key) {
-                if let Some(v) = norm_obj.get(key) {
-                    result.insert(key.clone(), v.clone());
-                }
-                continue;
-            }
-
             if !result.contains_key(key)
-                && let Some(v) = norm_obj.get(key).or_else(|| raw_obj.get(key))
+                && let Some(v) = norm_obj
+                    .get(key)
+                    .or_else(|| raw_obj.get(key))
+                    .filter(|v| !v.is_null())
             {
                 result.insert(key.clone(), v.clone());
             }
