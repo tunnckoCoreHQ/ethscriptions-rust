@@ -5,7 +5,7 @@ use crate::client::{Client, Failure};
 use crate::digest::{compute_bytes_digest, estimate_gas};
 use crate::encode::{parse_data_uri, ungzip_bytes};
 use crate::error::ApiError;
-use crate::normalize::normalize_ethscription;
+use crate::normalize::{normalize_ethscription, timestamp_to_datetime};
 use crate::query::{ListQuery, PulseQuery};
 use crate::types::{
     CheckExistResult, CostBreakdown, CostMeta, DigestResult, EstimateCostResult, Ethscription,
@@ -29,6 +29,22 @@ pub fn fmt_num(v: f64) -> String {
         let s = s.trim_end_matches('0');
         let s = s.trim_end_matches('.');
         s.to_string()
+    }
+}
+
+/// Cost of `gas_needed` gas at a gas price in gwei, in wei, ETH, and USD.
+///
+/// The chain takes a gas price in whole wei, so the price is rounded to the nearest wei.
+pub fn cost_breakdown(gas_needed: u64, gas_price_gwei: f64, eth_price: f64) -> CostBreakdown {
+    let gas_price_wei = (gas_price_gwei * 1_000_000_000.0).round() as u128;
+    let cost_wei = u128::from(gas_needed) * gas_price_wei;
+    let cost_eth = cost_wei as f64 / 1_000_000_000_000_000_000.0;
+    let cost_usd = cost_eth * eth_price;
+
+    CostBreakdown {
+        wei: cost_wei.to_string(),
+        eth: fmt_num(cost_eth),
+        usd: fmt_num(cost_usd),
     }
 }
 
@@ -366,18 +382,9 @@ impl Client {
             ))
         })?;
 
-        let total_gas_wei = gas_price_gwei * 1_000_000_000.0;
-        let cost_wei = gas_needed as f64 * total_gas_wei;
-        let cost_eth = cost_wei / 1_000_000_000_000_000_000.0;
-        let cost_usd = cost_eth * eth_price;
-
         Ok(EstimateCostResult {
             prices,
-            cost: CostBreakdown {
-                wei: fmt_num(cost_wei),
-                eth: fmt_num(cost_eth),
-                usd: fmt_num(cost_usd),
-            },
+            cost: cost_breakdown(gas_needed, gas_price_gwei, eth_price),
             meta: CostMeta {
                 gas_needed: gas_needed.to_string(),
                 input_length: data.len().to_string(),
@@ -462,15 +469,6 @@ fn pulse_value_to_string(v: &serde_json::Value) -> String {
     }
 }
 
-fn pulse_timestamp_to_datetime(timestamp: &str) -> String {
-    timestamp
-        .parse::<i64>()
-        .ok()
-        .and_then(|ts| chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0))
-        .map(|dt| dt.to_rfc3339())
-        .unwrap_or_default()
-}
-
 fn normalize_recent_pulse(raw: &RawRecentPulseEvent) -> RecentPulseEvent {
     let block_timestamp = pulse_value_to_string(&raw.block_timestamp);
     let transfer_index = pulse_value_to_string(&raw.transfer_index);
@@ -481,7 +479,7 @@ fn normalize_recent_pulse(raw: &RawRecentPulseEvent) -> RecentPulseEvent {
     };
 
     RecentPulseEvent {
-        block_datetime: pulse_timestamp_to_datetime(&block_timestamp),
+        block_datetime: timestamp_to_datetime(&block_timestamp),
         block_hash: raw.block_blockhash.clone(),
         block_number: pulse_value_to_string(&raw.block_number),
         block_timestamp,

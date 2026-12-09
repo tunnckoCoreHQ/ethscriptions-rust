@@ -12,6 +12,7 @@ tracing = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 base64 = { workspace = true }
+regex = { workspace = true }
 num-bigint = { workspace = true }
 utoipa = { workspace = true }
 bytes = { workspace = true }
@@ -27,3 +28,4 @@ infer = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+orckales-core = "0.1.0-nightly.27"

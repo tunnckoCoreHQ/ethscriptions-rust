@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8e222cfdb8243e549451fd7273664061d17e55ec5994199cb46abdc6f6ffc8ff # shrinks to Input { uri: "data:,%+0", payload: Some("%+0") }
+cc 60ad01d0b696b2c02aebacf307b22ae7966d7cb3ee6f84d9a48e63507a155eec # shrinks to Built { bytes: [], content_type: "text/plain", skip_content_type: true, esip6: true }
+cc 8edeec18e76d4104b0c5bd0f3eeb8082e92a2491093fbd82db8aef8b159c5a0d # shrinks to Input { uri: "data:=,", payload: Some("") }
+cc 9d98a1738121247e07fd4e3cb00e365e14bb752496bcb967d54971efaa68fb01 # shrinks to Input { uri: "data:,%-0", payload: Some("%-0") }
+cc c35268c619928ccdd5a2cbe45f4f77895652e97b52e244dd5c2daf90622cbe74 # shrinks to Built { bytes: [123], content_type: "text/plain", skip_content_type: false, esip6: false }

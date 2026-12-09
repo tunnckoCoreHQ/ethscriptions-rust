@@ -9,6 +9,7 @@ use flate2::write::GzEncoder;
 
 use crate::digest::compute_digest;
 use crate::error::ApiError;
+use crate::validate::is_valid_data_uri;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,8 +48,14 @@ impl Default for PrepareInscribeOptions {
     }
 }
 
+/// ESIP-7: indexers reject gzipped calldata whose content is more than 10 times its size.
+const MAX_GZIP_RATIO: usize = 10;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PreparedInscribe {
+    /// The bytes that the transaction sends: the data URI, or its gzip (ESIP-7).
+    #[serde(skip)]
+    pub calldata: Vec<u8>,
     pub content_type: String,
     pub data_uri: String,
     pub data_uri_truncated: String,
@@ -72,13 +79,6 @@ pub fn prepare_payload(
         content_type = "image/webp".to_string();
     }
 
-    let gzipped_size = if options.gzip && options.source != InputSource::Literal {
-        transformed = gzip_bytes(&transformed)?;
-        Some(transformed.len())
-    } else {
-        None
-    };
-
     let data_uri = build_data_uri_with_type(
         &transformed,
         &content_type,
@@ -89,14 +89,34 @@ pub fn prepare_payload(
     );
     let sha = compute_digest(data_uri.as_bytes());
 
+    let gzipped = if options.gzip && options.source != InputSource::Literal {
+        gzip_data_uri(&data_uri)?
+    } else {
+        None
+    };
+
     Ok(PreparedInscribe {
+        gzipped_size: gzipped.as_ref().map(Vec::len),
+        calldata: gzipped.unwrap_or_else(|| data_uri.as_bytes().to_vec()),
         content_type,
         data_uri_truncated: truncate_data_uri(&data_uri, options.data_uri_limit),
         data_uri,
-        gzipped_size,
         sha,
         size: original_size,
     })
+}
+
+/// Gzip the whole data URI, as ESIP-7 calldata, or `None` when the gzip is
+/// not smaller than the data URI.
+fn gzip_data_uri(data_uri: &str) -> Result<Option<Vec<u8>>, ApiError> {
+    let gzipped = gzip_bytes(data_uri.as_bytes())?;
+    if data_uri.len() > gzipped.len() * MAX_GZIP_RATIO {
+        return Err(ApiError::bad_request(format!(
+            "Gzip makes this content more than {MAX_GZIP_RATIO} times smaller, and ESIP-7 rejects such calldata. Inscribe it without gzip."
+        )));
+    }
+
+    Ok((gzipped.len() < data_uri.len()).then_some(gzipped))
 }
 
 fn truncate_data_uri(data_uri: &str, limit: usize) -> String {
@@ -116,7 +136,9 @@ pub fn detect_content_type(bytes: &[u8]) -> String {
         }
 
         let trimmed = text.trim();
-        if trimmed.starts_with("<svg") || trimmed.starts_with("<?xml") {
+        let svg = trimmed.starts_with("<svg")
+            || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"));
+        if svg {
             return "image/svg+xml".to_string();
         }
 
@@ -178,7 +200,10 @@ pub fn percent_encode_bytes(bytes: &[u8]) -> String {
 
 /// Parse a `data:` URI into raw bytes and content type.
 ///
-/// Supports `data:[<mediatype>][;base64],<data>` format.
+/// Supports `data:[<mediatype>][;base64],<data>` format. A mediatype with
+/// parameters and no type gives `text/plain` and those parameters, and no
+/// mediatype gives `text/plain;charset=US-ASCII`. A string that the
+/// Ethscriptions protocol rejects, as [`is_valid_data_uri`] decides, is an error.
 pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
     let rest = uri
         .strip_prefix("data:")
@@ -194,10 +219,10 @@ pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
     } else {
         meta
     };
-    let content_type = if content_type.is_empty() {
-        "text/plain;charset=US-ASCII"
-    } else {
-        content_type
+    let content_type = match content_type {
+        "" => "text/plain;charset=US-ASCII".to_string(),
+        parameters if parameters.starts_with(';') => format!("text/plain{parameters}"),
+        content_type => content_type.to_string(),
     };
 
     let bytes = if is_base64 {
@@ -205,38 +230,50 @@ pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
             .decode(data)
             .map_err(|e| ApiError::internal(format!("Failed to decode base64 data URI: {e}")))?
     } else {
-        percent_decode(data)?
+        percent_decode(data)
     };
 
-    Ok((bytes, content_type.to_string()))
+    if !is_valid_data_uri(uri) {
+        return Err(ApiError::internal(
+            "Invalid data URI: the Ethscriptions protocol rejects it",
+        ));
+    }
+
+    Ok((bytes, content_type))
 }
 
-fn percent_decode(input: &str) -> Result<Vec<u8>, ApiError> {
+/// Percent-decode as the WHATWG URL Standard does: `%` and two hex digits are
+/// one byte, and a `%` without two hex digits after it stays as it is.
+fn percent_decode(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
 
     while index < bytes.len() {
-        if bytes[index] == b'%' {
-            if index + 2 >= bytes.len() {
-                return Err(ApiError::internal(
-                    "Invalid percent-encoding in data URI payload",
-                ));
+        let escaped = bytes
+            .get(index + 1..index + 3)
+            .filter(|_| bytes[index] == b'%')
+            .and_then(hex_pair_value);
+        match escaped {
+            Some(value) => {
+                decoded.push(value);
+                index += 3;
             }
-
-            let hex = &input[index + 1..index + 3];
-            let value = u8::from_str_radix(hex, 16)
-                .map_err(|_| ApiError::internal("Invalid percent-encoding in data URI payload"))?;
-            decoded.push(value);
-            index += 3;
-            continue;
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
         }
-
-        decoded.push(bytes[index]);
-        index += 1;
     }
 
-    Ok(decoded)
+    decoded
+}
+
+fn hex_pair_value(pair: &[u8]) -> Option<u8> {
+    let high = char::from(pair[0]).to_digit(16)?;
+    let low = char::from(pair[1]).to_digit(16)?;
+
+    u8::try_from(high * 16 + low).ok()
 }
 
 pub fn gzip_bytes(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
@@ -267,10 +304,11 @@ pub fn optimize_image(bytes: &[u8], content_type: &str) -> Result<Option<Vec<u8>
 
 fn optimize_to_webp(bytes: &[u8], quality: f32) -> Result<Vec<u8>, ApiError> {
     let image = image::load_from_memory(bytes)
-        .map_err(|e| ApiError::bad_request(format!("Failed to decode image: {e}")))?;
-    let encoder = webp::Encoder::from_image(&image)
-        .map_err(|e| ApiError::internal(format!("Failed to prepare WebP image: {e}")))?;
-    let webp = encoder.encode(quality);
+        .map_err(|e| ApiError::bad_request(format!("Failed to decode image: {e}")))?
+        .to_rgba8();
+    let webp = webp::Encoder::from_rgba(&image, image.width(), image.height())
+        .encode_simple(false, quality)
+        .map_err(|e| ApiError::bad_request(format!("Failed to encode WebP image: {e:?}")))?;
     Ok(webp.to_vec())
 }
 

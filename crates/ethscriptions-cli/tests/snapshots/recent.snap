@@ -1,7 +1,7 @@
 $ eths --base-url http://127.0.0.1:PORT recent
 exit: 0
 --- stdout
-{"pagination":{"has_more":false,"page_key":null},"result":[{"block_datetime":"2023-11-14T22:13:20+00:00","block_hash":"0xb1","block_number":"5","block_timestamp":"1700000000","ethscription_id":"0xabababababababababababababababababababababababababababababababab","event_type":"creation","from_address":"0x1111111111111111111111111111111111111111","to_address":"0x1111111111111111111111111111111111111111","transaction_hash":"0xabababababababababababababababababababababababababababababababab","transaction_index":"1","transfer_index":"0"}]}
+{"pagination":{"has_more":false,"page_key":null},"result":[{"block_datetime":"2023-11-14T22:13:20.000Z","block_hash":"0xb1","block_number":"5","block_timestamp":"1700000000","ethscription_id":"0xabababababababababababababababababababababababababababababababab","event_type":"creation","from_address":"0x1111111111111111111111111111111111111111","to_address":"0x1111111111111111111111111111111111111111","transaction_hash":"0xabababababababababababababababababababababababababababababababab","transaction_index":"1","transfer_index":"0"}]}
 
 --- stderr
 
@@ -13,7 +13,7 @@ GET /ethscription_transfers
 $ eths --base-url http://127.0.0.1:PORT recent --from 0x1111111111111111111111111111111111111111 --page-size 1
 exit: 0
 --- stdout
-{"pagination":{"has_more":false,"page_key":null},"result":[{"block_datetime":"2023-11-14T22:13:20+00:00","block_hash":"0xb1","block_number":"5","block_timestamp":"1700000000","ethscription_id":"0xabababababababababababababababababababababababababababababababab","event_type":"creation","from_address":"0x1111111111111111111111111111111111111111","to_address":"0x1111111111111111111111111111111111111111","transaction_hash":"0xabababababababababababababababababababababababababababababababab","transaction_index":"1","transfer_index":"0"}]}
+{"pagination":{"has_more":false,"page_key":null},"result":[{"block_datetime":"2023-11-14T22:13:20.000Z","block_hash":"0xb1","block_number":"5","block_timestamp":"1700000000","ethscription_id":"0xabababababababababababababababababababababababababababababababab","event_type":"creation","from_address":"0x1111111111111111111111111111111111111111","to_address":"0x1111111111111111111111111111111111111111","transaction_hash":"0xabababababababababababababababababababababababababababababababab","transaction_index":"1","transfer_index":"0"}]}
 
 --- stderr
 

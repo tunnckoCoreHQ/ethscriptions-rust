@@ -60,6 +60,7 @@ clap = { version = "4", features = ["derive", "env"] }
 # Content type detection & base64 encoding
 infer = "0.19"
 base64 = "0.22"
+regex = "1"
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 webp = "0.3"

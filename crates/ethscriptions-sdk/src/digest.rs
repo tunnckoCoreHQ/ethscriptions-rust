@@ -2,7 +2,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::validate::{bytes_to_hex, hex_to_bytes, is_valid_hex};
+use crate::validate::{bytes_to_hex, hex_to_bytes};
 
 /// Compute SHA-256 digest of a message, returned as a lowercase hex string (no 0x prefix).
 pub fn compute_digest(msg: &[u8]) -> String {
@@ -22,27 +22,24 @@ pub fn compute_name_digest(name: &str) -> String {
 ///
 /// Returns `(sha256_hex, data_hex, decoded_input_string)` or an error message.
 pub fn compute_data_digest(input: &str) -> Result<(String, String, String), String> {
-    let is_raw_data = input.starts_with("data:");
-    let stripped = input.strip_prefix("0x").unwrap_or(input);
-    let is_hex_data = is_valid_hex(stripped, false) && stripped.starts_with("646174613a");
+    let data_uri = if input.starts_with("data:") {
+        Some(input.to_string())
+    } else {
+        hex_to_bytes(input)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|text| text.starts_with("data:"))
+    };
 
-    if !is_raw_data && !is_hex_data {
+    let Some(data_uri) = data_uri else {
         return Err(
             "Invalid data, must be valid DataURI or hex-encoded DataURI string".to_string(),
         );
-    }
-
-    let data: Vec<u8> = if is_raw_data {
-        input.as_bytes().to_vec()
-    } else {
-        hex_to_bytes(stripped)
     };
 
-    let sha = compute_digest(&data);
-    let hex_str = bytes_to_hex(&data);
-    let decoded = String::from_utf8_lossy(&data).to_string();
+    let sha = compute_digest(data_uri.as_bytes());
+    let hex_str = bytes_to_hex(data_uri.as_bytes());
 
-    Ok((sha, hex_str, decoded))
+    Ok((sha, hex_str, data_uri))
 }
 
 /// Compute digest from raw bytes (e.g. a `Uint8Array` equivalent).
@@ -55,13 +52,14 @@ pub fn compute_bytes_digest(data: &[u8]) -> (String, String, String) {
 
 /// Estimate the gas cost for inscribing data.
 ///
-/// Each zero byte costs 4 gas, each non-zero byte costs 16 gas, plus 21000 for the transfer.
+/// Follows EIP-7623: each zero byte costs 10 gas, each non-zero byte costs 40 gas,
+/// plus 21000 for the transfer. The result stops at `u64::MAX`.
 pub fn estimate_gas(data: &[u8], buffer_fee: u64) -> u64 {
     let data_gas: u64 = data
         .iter()
-        .map(|&byte| if byte == 0 { 4u64 } else { 16u64 })
+        .map(|&byte| if byte == 0 { 10u64 } else { 40u64 })
         .sum();
-    data_gas + 21_000 + buffer_fee
+    (data_gas + 21_000).saturating_add(buffer_fee)
 }
 
 #[cfg(test)]
@@ -126,21 +124,21 @@ mod tests {
 
     #[test]
     fn test_estimate_gas_basic() {
-        // 5 non-zero bytes = 5 * 16 = 80, + 21000 = 21080
+        // 5 non-zero bytes = 5 * 40 = 200, + 21000 = 21200
         let gas = estimate_gas(b"hello", 0);
-        assert_eq!(gas, 21_080);
+        assert_eq!(gas, 21_200);
     }
 
     #[test]
     fn test_estimate_gas_with_zeros() {
-        // [0, 1, 0, 2] = 4 + 16 + 4 + 16 = 40, + 21000 = 21040
+        // [0, 1, 0, 2] = 10 + 40 + 10 + 40 = 100, + 21000 = 21100
         let gas = estimate_gas(&[0, 1, 0, 2], 0);
-        assert_eq!(gas, 21_040);
+        assert_eq!(gas, 21_100);
     }
 
     #[test]
     fn test_estimate_gas_with_buffer() {
         let gas = estimate_gas(b"hello", 100);
-        assert_eq!(gas, 21_180); // 80 + 21000 + 100
+        assert_eq!(gas, 21_300); // 200 + 21000 + 100
     }
 }

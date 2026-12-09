@@ -73,14 +73,40 @@ fn value_to_string(v: &serde_json::Value) -> String {
     }
 }
 
-/// Convert a unix timestamp (seconds) to an ISO 8601 datetime string.
-fn timestamp_to_datetime(timestamp_str: &str) -> String {
-    let ts: i64 = timestamp_str.parse().unwrap_or(0);
-    let dt = DateTime::<Utc>::from_timestamp(ts, 0);
-    match dt {
-        Some(d) => d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        None => String::new(),
-    }
+/// 9999-12-31T23:59:59Z, the last second that `YYYY-MM-DDTHH:MM:SS.000Z` can write.
+const LAST_SECOND_OF_9999: i64 = 253_402_300_799;
+
+/// Convert a unix timestamp in whole seconds to UTC as `YYYY-MM-DDTHH:MM:SS.000Z`.
+///
+/// A `.0` ending counts as whole. A timestamp that is not a whole count of
+/// seconds from 0 to the last second of 9999 gives an empty string.
+pub(crate) fn timestamp_to_datetime(timestamp_str: &str) -> String {
+    let ts = strip_trailing_dot_zero(timestamp_str).parse::<i64>();
+    let Ok(ts @ 0..=LAST_SECOND_OF_9999) = ts else {
+        return String::new();
+    };
+
+    DateTime::<Utc>::from_timestamp(ts, 0)
+        .expect("chrono holds every second from 0 to the end of 9999")
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Whether the record has a transfer other than its creation event, which is
+/// whether `normalize_transfers` keeps one.
+fn has_transfers(raw: &RawEthscription) -> bool {
+    raw.ethscription_transfers
+        .as_deref()
+        .is_some_and(|transfers| transfers.iter().any(|t| !is_creation_event(t)))
+}
+
+/// The transfer that created the ethscription: its transaction is the ethscription's own.
+fn is_creation_event(raw: &RawTransfer) -> bool {
+    let eth_id = raw
+        .ethscription_transaction_hash
+        .as_deref()
+        .unwrap_or_default();
+    let tx_hash = raw.transaction_hash.as_deref().unwrap_or_default();
+    !eth_id.is_empty() && eth_id == tx_hash
 }
 
 /// Normalize a raw upstream ethscription into the SDK `Ethscription` shape.
@@ -121,21 +147,6 @@ pub fn normalize_ethscription(raw: &RawEthscription) -> Ethscription {
         .is_some_and(|uri| uri.contains("vnd.facet.tx+json"));
     let is_esip6 = raw.esip6.unwrap_or(false);
     let is_esip8 = raw.attachment_sha.is_some();
-
-    let has_transfers = raw
-        .ethscription_transfers
-        .as_ref()
-        .map(|transfers| {
-            transfers.iter().any(|t| {
-                let eth_id = t
-                    .ethscription_transaction_hash
-                    .as_deref()
-                    .unwrap_or_default();
-                let tx_hash = t.transaction_hash.as_deref().unwrap_or_default();
-                eth_id != tx_hash && !eth_id.is_empty()
-            })
-        })
-        .unwrap_or(false);
 
     // Attachment fields (only for ESIP-8)
     let (attachment_content_type, attachment_media_type, attachment_path, attachment_sha) =
@@ -179,7 +190,7 @@ pub fn normalize_ethscription(raw: &RawEthscription) -> Ethscription {
             .as_ref()
             .map(value_to_string)
             .unwrap_or_default(),
-        has_transfers,
+        has_transfers: has_transfers(raw),
         is_esip3,
         is_esip4,
         is_esip6,
@@ -213,14 +224,7 @@ pub fn normalize_ethscription(raw: &RawEthscription) -> Ethscription {
 pub fn normalize_transfers(raw_transfers: &[RawTransfer]) -> Vec<EthscriptionTransfer> {
     let mut transfers: Vec<EthscriptionTransfer> = raw_transfers
         .iter()
-        .filter(|raw| {
-            let eth_id = raw
-                .ethscription_transaction_hash
-                .as_deref()
-                .unwrap_or_default();
-            let tx_hash = raw.transaction_hash.as_deref().unwrap_or_default();
-            eth_id.is_empty() || eth_id != tx_hash
-        })
+        .filter(|raw| !is_creation_event(raw))
         .map(|raw| {
             let block_timestamp = raw
                 .block_timestamp
@@ -383,8 +387,9 @@ impl Record {
     /// Apply field selection to the normalized ethscription.
     ///
     /// - `only`: keep only these fields from the normalized output
-    /// - `with`: add extra fields not in the default normalized output,
-    ///   pulling from the raw upstream data first, then from the normalized result
+    /// - `with`: add extra fields. A field of the normalized output keeps its
+    ///   normalized value, any other field comes from the raw upstream data,
+    ///   and a field that neither has, or that is `null` upstream, is left out
     ///
     /// Special handling:
     /// - `ethscription_transfers`: normalized through `normalize_transfers()` when requested
@@ -456,21 +461,13 @@ impl Record {
                 continue;
             }
 
-            if key == "event_log_index" && !result.contains_key(key) {
-                if let Some(v) = raw_obj.get(key)
-                    && !v.is_null()
-                {
-                    result.insert(key.clone(), v.clone());
-                }
-                continue;
-            }
-
-            if !result.contains_key(key) {
-                if let Some(v) = raw_obj.get(key) {
-                    result.insert(key.clone(), v.clone());
-                } else if let Some(v) = norm_obj.get(key) {
-                    result.insert(key.clone(), v.clone());
-                }
+            if !result.contains_key(key)
+                && let Some(v) = norm_obj
+                    .get(key)
+                    .or_else(|| raw_obj.get(key))
+                    .filter(|v| !v.is_null())
+            {
+                result.insert(key.clone(), v.clone());
             }
         }
 
@@ -505,21 +502,26 @@ fn split_fields(fields: Option<&str>) -> Vec<String> {
 }
 
 /// Format a numeric string with delimiter (e.g. `"1234567"` -> `"1,234,567"`).
+///
+/// Only the digits before the point are grouped. A leading sign and the
+/// fractional part stay as they are (e.g. `"-1234.5"` -> `"-1,234.5"`).
 pub fn numfmt(x: &str, delim: &str) -> String {
-    if x.is_empty() {
-        return String::new();
-    }
+    let unsigned = x.strip_prefix(['-', '+']).unwrap_or(x);
+    let sign = &x[..x.len() - unsigned.len()];
+    let (whole, fraction) = unsigned.split_at(unsigned.find('.').unwrap_or(unsigned.len()));
 
-    let chars: Vec<char> = x.chars().collect();
-    let mut result = Vec::new();
-    for (i, ch) in chars.iter().rev().enumerate() {
-        if i > 0 && i % 3 == 0 {
-            result.push(delim.to_string());
+    let digits = whole.chars().count();
+    let mut result = String::with_capacity(x.len() + digits / 3 * delim.len());
+    result.push_str(sign);
+    for (i, ch) in whole.chars().enumerate() {
+        if i > 0 && (digits - i) % 3 == 0 {
+            result.push_str(delim);
         }
-        result.push(ch.to_string());
+        result.push(ch);
     }
-    result.reverse();
-    result.join("")
+    result.push_str(fraction);
+
+    result
 }
 
 #[cfg(test)]
