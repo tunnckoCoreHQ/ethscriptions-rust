@@ -35,7 +35,7 @@ pub struct InscribeArgs {
     #[arg(long)]
     pub optimize: bool,
 
-    /// Gzip file or stdin input before inscription
+    /// Gzip the calldata of file or stdin input (ESIP-7)
     #[arg(long)]
     pub gzip: bool,
 

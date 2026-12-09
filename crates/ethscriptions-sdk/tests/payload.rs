@@ -156,15 +156,15 @@ fn prepare_ignores_gzip_for_literal_input() {
     };
     let prepared = prepare_payload(b"hello", &options).unwrap();
     assert_eq!(prepared.data_uri, "data:text/plain,hello");
+    assert_eq!(prepared.calldata, b"data:text/plain,hello");
     assert_eq!(prepared.gzipped_size, None);
     assert_eq!(prepared.size, 5);
 }
 
 #[test]
-fn prepare_gzips_file_and_stdin_input() {
+fn prepare_gzips_the_calldata_of_file_and_stdin_input() {
     let input = b"hello hello hello hello hello";
-    let gzipped = gzip_bytes(input).unwrap();
-    let expected = build_data_uri_with_type(&gzipped, "text/plain", &DataUriOptions::default());
+    let expected = "data:text/plain,hello%20hello%20hello%20hello%20hello";
 
     for source in [InputSource::File, InputSource::Stdin] {
         let options = PrepareInscribeOptions {
@@ -176,9 +176,25 @@ fn prepare_gzips_file_and_stdin_input() {
         assert_eq!(prepared.content_type, "text/plain");
         assert_eq!(prepared.data_uri, expected);
         assert_eq!(prepared.sha, compute_digest(expected.as_bytes()));
-        assert_eq!(prepared.gzipped_size, Some(gzipped.len()));
+        assert_eq!(prepared.calldata, gzip_bytes(expected.as_bytes()).unwrap());
+        assert_eq!(prepared.calldata[..2], [0x1F, 0x8B]);
+        assert_eq!(prepared.gzipped_size, Some(prepared.calldata.len()));
         assert_eq!(prepared.size, input.len());
     }
+}
+
+#[test]
+fn prepare_refuses_gzip_that_esip7_rejects() {
+    let options = PrepareInscribeOptions {
+        source: InputSource::File,
+        gzip: true,
+        ..PrepareInscribeOptions::default()
+    };
+    let error = prepare_payload(&[b'a'; 4096], &options).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Bad request: Gzip makes this content more than 10 times smaller, and ESIP-7 rejects such calldata. Inscribe it without gzip."
+    );
 }
 
 #[test]

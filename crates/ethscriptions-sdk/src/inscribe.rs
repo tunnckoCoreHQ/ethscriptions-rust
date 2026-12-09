@@ -64,7 +64,7 @@ pub async fn prepare_inscribe(
 ) -> Result<(PreparedInscribe, EstimateCostResult), ApiError> {
     let prepared = prepare_payload(bytes, options)?;
     let estimate = client
-        .estimate_data_cost(prepared.data_uri.as_bytes(), "fast", 0)
+        .estimate_data_cost(&prepared.calldata, "fast", 0)
         .await?;
     Ok((prepared, estimate))
 }
@@ -114,7 +114,7 @@ pub async fn inscribe(
         from,
         to,
         normalized_chain_id(options.chain_id),
-        prepared.data_uri.as_bytes(),
+        &prepared.calldata,
         options.blobs,
     )?;
 

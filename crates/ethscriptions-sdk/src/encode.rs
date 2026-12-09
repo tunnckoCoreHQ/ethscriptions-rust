@@ -47,8 +47,14 @@ impl Default for PrepareInscribeOptions {
     }
 }
 
+/// ESIP-7: indexers reject gzipped calldata whose content is more than 10 times its size.
+const MAX_GZIP_RATIO: usize = 10;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PreparedInscribe {
+    /// The bytes that the transaction sends: the data URI, or its gzip (ESIP-7).
+    #[serde(skip)]
+    pub calldata: Vec<u8>,
     pub content_type: String,
     pub data_uri: String,
     pub data_uri_truncated: String,
@@ -72,13 +78,6 @@ pub fn prepare_payload(
         content_type = "image/webp".to_string();
     }
 
-    let gzipped_size = if options.gzip && options.source != InputSource::Literal {
-        transformed = gzip_bytes(&transformed)?;
-        Some(transformed.len())
-    } else {
-        None
-    };
-
     let data_uri = build_data_uri_with_type(
         &transformed,
         &content_type,
@@ -89,14 +88,33 @@ pub fn prepare_payload(
     );
     let sha = compute_digest(data_uri.as_bytes());
 
+    let gzipped = if options.gzip && options.source != InputSource::Literal {
+        Some(gzip_data_uri(&data_uri)?)
+    } else {
+        None
+    };
+
     Ok(PreparedInscribe {
+        gzipped_size: gzipped.as_ref().map(Vec::len),
+        calldata: gzipped.unwrap_or_else(|| data_uri.as_bytes().to_vec()),
         content_type,
         data_uri_truncated: truncate_data_uri(&data_uri, options.data_uri_limit),
         data_uri,
-        gzipped_size,
         sha,
         size: original_size,
     })
+}
+
+/// Gzip the whole data URI, as ESIP-7 calldata.
+fn gzip_data_uri(data_uri: &str) -> Result<Vec<u8>, ApiError> {
+    let gzipped = gzip_bytes(data_uri.as_bytes())?;
+    if data_uri.len() > gzipped.len() * MAX_GZIP_RATIO {
+        return Err(ApiError::bad_request(
+            "Gzip makes this content more than 10 times smaller, and ESIP-7 rejects such calldata. Inscribe it without gzip.",
+        ));
+    }
+
+    Ok(gzipped)
 }
 
 fn truncate_data_uri(data_uri: &str, limit: usize) -> String {
