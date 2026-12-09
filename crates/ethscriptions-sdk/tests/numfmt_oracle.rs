@@ -185,7 +185,7 @@ oracle_property!(
         law: Law {
             statement: "For every text that is empty, or that is an optional sign - or +, one or more ASCII digits, and an optional point with one or more digits, and every delimiter, numfmt returns the sign, then the digits before the point in groups of three from the right with the delimiter between two groups, then the point and the digits after it as they are; the empty text gives the empty text",
             authority: "Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: numfmt groups the digits of the whole part in threes from the right, and keeps a sign and a fractional part as they are; the doc comment of numfmt and the test test_numfmt in src/normalize.rs, which give \"1,234,567\" for \"1234567\" and \"\" for \"\"",
-            limits: "a text that is not empty and not of that form has no law: a sign alone, a point without a digit on each side, a second point or sign, an exponent, a space, a digit outside ASCII; whole parts of at most 30 digits, fractional parts of at most 6 digits, delimiters of at most 3 characters; that Record::numbers passes block_number and ethscription_number with \",\" has no law here",
+            limits: "a text that is not empty and not of that form has no law: a sign alone, a point without a digit on each side, a second point or sign, an exponent, a space, a digit outside ASCII; whole parts of at most 30 digits, fractional parts of at most 6 generated digits and 7 constructed ones, delimiters of at most 3 generated characters and 5 constructed ones; that Record::numbers passes block_number and ethscription_number with \",\" has no law here",
         },
         owns: &["src/normalize.rs#numfmt"],
         oracle: DigitGroups,

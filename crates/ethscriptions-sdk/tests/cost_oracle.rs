@@ -198,7 +198,7 @@ fn paid(base: &Priced) -> Priced {
     Priced {
         gas: base.gas.max(21_000),
         price_wei: base.price_wei.max(1),
-        eth_price_cents: base.eth_price_cents.max(1) + 100,
+        eth_price_cents: base.eth_price_cents.max(101),
         ..base.clone()
     }
 }

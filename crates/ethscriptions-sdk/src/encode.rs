@@ -109,9 +109,9 @@ pub fn prepare_payload(
 fn gzip_data_uri(data_uri: &str) -> Result<Vec<u8>, ApiError> {
     let gzipped = gzip_bytes(data_uri.as_bytes())?;
     if data_uri.len() > gzipped.len() * MAX_GZIP_RATIO {
-        return Err(ApiError::bad_request(
-            "Gzip makes this content more than 10 times smaller, and ESIP-7 rejects such calldata. Inscribe it without gzip.",
-        ));
+        return Err(ApiError::bad_request(format!(
+            "Gzip makes this content more than {MAX_GZIP_RATIO} times smaller, and ESIP-7 rejects such calldata. Inscribe it without gzip."
+        )));
     }
 
     Ok(gzipped)
