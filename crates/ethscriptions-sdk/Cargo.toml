@@ -27,3 +27,4 @@ infer = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+orckales-core = "0.1.0-nightly.27"

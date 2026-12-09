@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8e222cfdb8243e549451fd7273664061d17e55ec5994199cb46abdc6f6ffc8ff # shrinks to Input { uri: "data:,%+0", payload: Some("%+0") }

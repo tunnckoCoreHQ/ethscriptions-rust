@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 40854fc14f01aa3be39fa8656cea9a474eb189310d6932ab3ec8e3ba649aa0a1 # shrinks to Selected { fields: {"transaction_hash": String("0x00aa0a")}, transfers: None, with: Some("block_number"), only: Some("block_timestamp"), latest_transfer: false }

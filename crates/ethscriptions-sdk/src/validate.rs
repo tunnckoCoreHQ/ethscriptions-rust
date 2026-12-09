@@ -5,13 +5,9 @@ pub fn is_valid_address(val: &str) -> bool {
     val.starts_with("0x") && is_valid_hex(val, true) && val.len() == 42
 }
 
-/// Check if a string is valid hex (even length, all hex digits).
+/// Check if a string is valid hex (one byte or more, even length, all hex digits).
 /// If `prefixed` is true, the string must start with `0x`.
 pub fn is_valid_hex(val: &str, prefixed: bool) -> bool {
-    if val.is_empty() {
-        return false;
-    }
-
     let hex_part = if prefixed {
         if !val.starts_with("0x") {
             return false;
@@ -20,6 +16,10 @@ pub fn is_valid_hex(val: &str, prefixed: bool) -> bool {
     } else {
         val
     };
+
+    if hex_part.is_empty() {
+        return false;
+    }
 
     hex_part.len() % 2 == 0 && hex_part.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -119,13 +119,11 @@ pub fn is_valid_sha256(val: &str) -> bool {
     val.len() == expected_len && is_valid_hex(val, has_prefix)
 }
 
-/// Convert hex string to bytes.
-pub fn hex_to_bytes(hex: &str) -> Vec<u8> {
-    let hex = hex.strip_prefix("0x").unwrap_or(hex);
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0))
-        .collect()
+/// Convert hex string to bytes, with or without the `0x` prefix.
+///
+/// Returns `None` when the string is not pairs of hex digits.
+pub fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
+    hex::decode(hex.strip_prefix("0x").unwrap_or(hex)).ok()
 }
 
 /// Convert bytes to hex string (no 0x prefix).
@@ -250,8 +248,8 @@ mod tests {
 
     #[test]
     fn test_hex_to_bytes() {
-        assert_eq!(hex_to_bytes("48656c6c6f"), b"Hello".to_vec());
-        assert_eq!(hex_to_bytes("0x48656c6c6f"), b"Hello".to_vec());
+        assert_eq!(hex_to_bytes("48656c6c6f"), Some(b"Hello".to_vec()));
+        assert_eq!(hex_to_bytes("0x48656c6c6f"), Some(b"Hello".to_vec()));
     }
 
     #[test]

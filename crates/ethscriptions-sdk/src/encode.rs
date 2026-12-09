@@ -212,31 +212,31 @@ pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
 }
 
 fn percent_decode(input: &str) -> Result<Vec<u8>, ApiError> {
-    let bytes = input.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
+    let mut decoded = Vec::with_capacity(input.len());
+    let mut bytes = input.bytes();
 
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            if index + 2 >= bytes.len() {
-                return Err(ApiError::internal(
-                    "Invalid percent-encoding in data URI payload",
-                ));
-            }
-
-            let hex = &input[index + 1..index + 3];
-            let value = u8::from_str_radix(hex, 16)
-                .map_err(|_| ApiError::internal("Invalid percent-encoding in data URI payload"))?;
-            decoded.push(value);
-            index += 3;
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            decoded.push(byte);
             continue;
         }
 
-        decoded.push(bytes[index]);
-        index += 1;
+        let value = bytes
+            .next()
+            .zip(bytes.next())
+            .and_then(hex_pair_value)
+            .ok_or_else(|| ApiError::internal("Invalid percent-encoding in data URI payload"))?;
+        decoded.push(value);
     }
 
     Ok(decoded)
+}
+
+fn hex_pair_value((high, low): (u8, u8)) -> Option<u8> {
+    let high = char::from(high).to_digit(16)?;
+    let low = char::from(low).to_digit(16)?;
+
+    u8::try_from(high * 16 + low).ok()
 }
 
 pub fn gzip_bytes(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {

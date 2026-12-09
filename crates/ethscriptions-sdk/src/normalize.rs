@@ -383,8 +383,8 @@ impl Record {
     /// Apply field selection to the normalized ethscription.
     ///
     /// - `only`: keep only these fields from the normalized output
-    /// - `with`: add extra fields not in the default normalized output,
-    ///   pulling from the raw upstream data first, then from the normalized result
+    /// - `with`: add extra fields. A field of the normalized output keeps its
+    ///   normalized value, and any other field comes from the raw upstream data
     ///
     /// Special handling:
     /// - `ethscription_transfers`: normalized through `normalize_transfers()` when requested
@@ -457,20 +457,16 @@ impl Record {
             }
 
             if key == "event_log_index" && !result.contains_key(key) {
-                if let Some(v) = raw_obj.get(key)
-                    && !v.is_null()
-                {
+                if let Some(v) = norm_obj.get(key) {
                     result.insert(key.clone(), v.clone());
                 }
                 continue;
             }
 
-            if !result.contains_key(key) {
-                if let Some(v) = raw_obj.get(key) {
-                    result.insert(key.clone(), v.clone());
-                } else if let Some(v) = norm_obj.get(key) {
-                    result.insert(key.clone(), v.clone());
-                }
+            if !result.contains_key(key)
+                && let Some(v) = norm_obj.get(key).or_else(|| raw_obj.get(key))
+            {
+                result.insert(key.clone(), v.clone());
             }
         }
 
