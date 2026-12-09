@@ -1,7 +1,8 @@
 //! This oracle owns the fields and the values that `Record::select` returns
 //! for a selection, the names that `FieldSelection::new` reads from its two
-//! lists, and the transfers that `normalize_transfers` returns and their
-//! order. It owns those three functions in `src/normalize.rs`.
+//! lists, the transfers that `normalize_transfers` returns and their order,
+//! and the flag `has_transfers` of the default output. It owns those four
+//! parts in `src/normalize.rs`, with `has_transfers` and `Record::transfers`.
 //!
 //! ```text
 //! record.select(&FieldSelection::new(Some("block_number"), Some("creator"), false))
@@ -12,6 +13,8 @@
 //!     // the default output, and latest_transfer_hash and latest_transfer_block when a transfer exists
 //! normalize_transfers(&transfers)
 //!     // every transfer except the creation event, with the highest block, index, and log index first
+//! record.normalized.has_transfers
+//!     // true exactly when record.transfers() is not empty
 //! ```
 //!
 //! The default output has `"block_number": "19000000"`, a string. So what does
@@ -56,21 +59,37 @@
 //! takes the first transfer as the latest, so a text comparison that puts
 //! block 9 before block 10 names the wrong owner change.
 //!
+//! Has transfers. For every upstream record, `has_transfers` is true exactly
+//! when `Record::transfers()` is not empty. Decision by Charlike Mike Reagent
+//! (GitHub tunnckoCore), 2026-12-09: has_transfers is true exactly when the
+//! record has a transfer other than its creation event, as
+//! normalize_transfers defines it. So a transfer without an
+//! `ethscription_transaction_hash` counts, and a list that holds only the
+//! creation event does not. A caller that trusts `false` misses a transfer
+//! that `--with transfers` shows.
+//!
 //! The first two laws are relations between runs: the driver records the
 //! default output and the transfers of the same record, and the check
 //! compares the selected result with them. The model reads the two lists of
 //! the history, and the check reads the upstream record of the history for
 //! the upstream fields. The third law has an exact model: it drops the
-//! creation events of the history and sorts the rest. Histories are upstream
-//! records with each field present or absent, numbers as JSON numbers and as
-//! text, and lists of names from both records, with spaces and unknown names.
+//! creation events of the history and sorts the rest. The fourth law reads
+//! that model: the flag is true when it keeps a transfer. Its driver records
+//! the flag and whether `Record::transfers()` is empty for one record, and
+//! the check compares both with the model. Histories are upstream records
+//! with each field present or absent, numbers as JSON numbers and as text,
+//! lists of names from both records, with spaces and unknown names, and
+//! transfers that name their ethscription with their own transaction hash,
+//! with another hash, or not at all.
 //!
 //! The oracle does not establish the following. The values of the default
-//! output have no law here, so `normalize_ethscription` is not owned. Two
-//! transfers never have the same block, transaction index,
-//! and log index, and a transfer without a log index is the only one of its
-//! transaction, because no rule orders the others. Every number is a whole
-//! number below 20 million.
+//! output other than `has_transfers` have no law here, so
+//! `normalize_ethscription` is not owned. Two transfers never have the same
+//! block, transaction index, and log index, and a transfer without a log
+//! index is the only one of its transaction, because no rule orders the
+//! others. Every transfer has a transaction hash, and its ethscription hash
+//! is never empty text or `null`. Every number is a whole number below 20
+//! million.
 
 use std::collections::BTreeMap;
 
@@ -89,6 +108,7 @@ use orckales_core::{
 const ONE_VALUE: &str = "one value per field";
 const WHICH_FIELDS: &str = "which fields";
 const NEWEST_FIRST: &str = "newest first";
+const HAS_TRANSFERS: &str = "has transfers";
 
 const A_CREATION_EVENT: &str = "a creation event";
 const ONE_BLOCK: &str = "two transactions of one block";
@@ -96,6 +116,10 @@ const ONE_TRANSACTION: &str = "two events of one transaction";
 const DIGIT_COUNTS: &str = "block numbers with different digit counts";
 const NUMBERS_AS_TEXT: &str = "numbers as text";
 const NO_TRANSFERS: &str = "no transfers";
+
+const NO_LIST: &str = "a record without a list";
+const UNLINKED_ONLY: &str = "transfers without an ethscription hash only";
+const A_LINKED_TRANSFER: &str = "a transfer with another ethscription hash";
 
 const NO_SELECTION: &str = "no selection";
 const ONLY_SOME: &str = "only some fields";
@@ -513,6 +537,158 @@ oracle_property!(
                 order.insert(after, json!("0xa0"));
             })
         },
+    )
+);
+
+/// The record that the client reads: a transaction hash, and the list of
+/// transfers when upstream gives one.
+fn record_of(transfers: &Option<Vec<Transfer>>) -> Record {
+    let mut upstream = Map::new();
+    upstream.insert("transaction_hash".to_string(), json!("0xe7"));
+    if let Some(transfers) = transfers {
+        let list: Vec<Value> = transfers.iter().map(upstream_transfer).collect();
+        upstream.insert("ethscription_transfers".to_string(), Value::Array(list));
+    }
+    let raw: RawEthscription = from_value(Value::Object(upstream)).expect("an upstream record");
+
+    Record::from(raw)
+}
+
+struct Flag;
+
+impl Oracle for Flag {
+    type History = Option<Vec<Transfer>>;
+    type Expected = bool;
+
+    /// Has transfers: the record has a transfer when newest first keeps one.
+    fn model(&self, transfers: &Option<Vec<Transfer>>, _trace: &Trace) -> bool {
+        transfers
+            .as_deref()
+            .is_some_and(|transfers| !newest_first(transfers).is_empty())
+    }
+
+    /// The flag and the transfers come from one record, as a caller reads them.
+    fn driver(&self, transfers: &Option<Vec<Transfer>>, observe: &mut Observer) {
+        let record = record_of(transfers);
+        observe.observe("has_transfers", record.normalized.has_transfers);
+        observe.observe("any transfer", !record.transfers().is_empty());
+    }
+
+    fn check(&self, _transfers: &Option<Vec<Transfer>>, trace: &Trace, kept: &bool) -> Verdict {
+        let flag = trace.first("has_transfers");
+        let any = trace.first("any transfer");
+
+        differs("has_transfers", HAS_TRANSFERS, flag, Some(kept))
+            .and(|| differs("any transfer", HAS_TRANSFERS, any, Some(kept)))
+    }
+
+    fn reached(
+        &self,
+        transfers: &Option<Vec<Transfer>>,
+        _trace: &Trace,
+        _kept: &bool,
+    ) -> Vec<String> {
+        let Some(transfers) = transfers else {
+            return vec![NO_LIST.to_string()];
+        };
+        let kept = newest_first(transfers);
+        let any = |link: Link| transfers.iter().any(|transfer| transfer.link == link);
+
+        entered(&[
+            (A_CREATION_EVENT, any(Link::Creation)),
+            (NO_TRANSFERS, kept.is_empty()),
+            (
+                UNLINKED_ONLY,
+                !kept.is_empty() && kept.iter().all(|transfer| transfer.link == Link::Missing),
+            ),
+            (A_LINKED_TRANSFER, any(Link::Other)),
+        ])
+    }
+}
+
+fn listed(base: &Option<Vec<Transfer>>) -> &[Transfer] {
+    base.as_deref().unwrap_or_default()
+}
+
+/// The base with no ethscription hash on any transfer, and one more such
+/// transfer, so that the list is never empty.
+fn unlinked(base: &[Transfer]) -> Vec<Transfer> {
+    let stripped: Vec<Transfer> = base
+        .iter()
+        .map(|transfer| Transfer {
+            link: Link::Missing,
+            ..transfer.clone()
+        })
+        .collect();
+
+    with_added(&stripped, vec![transfer("0xa0", 6, 0, None, Link::Missing)])
+}
+
+fn unlinked_after_creation(base: &[Transfer]) -> Vec<Transfer> {
+    with_added(
+        &creation_only(base),
+        vec![transfer("0xa1", 6, 0, None, Link::Missing)],
+    )
+}
+
+oracle_property!(
+    has_transfers,
+    Property {
+        id: "has-transfers",
+        law: Law {
+            statement: "For every upstream record, has_transfers in the default output is true exactly when Record::transfers() is not empty, which is when the record has a transfer other than its creation event, the transfer whose ethscription hash is its own transaction hash",
+            authority: "Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: has_transfers is true exactly when the record has a transfer other than its creation event, as normalize_transfers defines it",
+            limits: "every transfer has a transaction hash, and its ethscription hash is that hash, another hash, or absent, never empty text or null; at most 15 transfers; it says nothing about the other fields of the default output or of a transfer",
+        },
+        owns: &[
+            "src/normalize.rs#has_transfers",
+            "src/normalize.rs#Record::transfers",
+        ],
+        oracle: Flag,
+        histories: Histories::generated(option::of(transfer_lists()))
+            .fixed_seeds(&[1, 2])
+            .state(A_CREATION_EVENT)
+            .state(NO_TRANSFERS)
+            .state(NO_LIST)
+            .state(UNLINKED_ONLY)
+            .state(A_LINKED_TRANSFER)
+            .constructed(
+                "a transfer without a hash after the creation",
+                &[A_CREATION_EVENT, UNLINKED_ONLY],
+                |base| Some(unlinked_after_creation(listed(base))),
+            )
+            .constructed("every transfer without a hash", &[UNLINKED_ONLY], |base| {
+                Some(unlinked(listed(base)))
+            })
+            .constructed("blocks 9, 100, and 10 with a hash", &[A_LINKED_TRANSFER], |base| {
+                Some(three_blocks(listed(base)))
+            })
+            .constructed(
+                "creation events only",
+                &[A_CREATION_EVENT, NO_TRANSFERS],
+                |base| Some(creation_only(listed(base))),
+            )
+            .constructed("an empty list", &[NO_TRANSFERS], |_| Some(Vec::new()))
+            .constructed("no list", &[NO_LIST], |_| None),
+        work: None,
+    }
+    .calibrate_trace(
+        "a transfer without a hash not counted",
+        HAS_TRANSFERS,
+        HistoryRef::Constructed("a transfer without a hash after the creation"),
+        |trace, _| trace.replace("has_transfers", false),
+    )
+    .calibrate_trace(
+        "the creation event counted",
+        HAS_TRANSFERS,
+        HistoryRef::Constructed("creation events only"),
+        |trace, _| trace.replace("has_transfers", true),
+    )
+    .calibrate_trace(
+        "the transfers of a record dropped",
+        HAS_TRANSFERS,
+        HistoryRef::Constructed("blocks 9, 100, and 10 with a hash"),
+        |trace, _| trace.replace("any transfer", false),
     )
 );
 

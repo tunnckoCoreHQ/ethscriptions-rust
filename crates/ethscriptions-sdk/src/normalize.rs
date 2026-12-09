@@ -89,6 +89,14 @@ pub(crate) fn timestamp_to_datetime(timestamp_str: &str) -> String {
     }
 }
 
+/// Whether the record has a transfer other than its creation event, which is
+/// whether `normalize_transfers` keeps one.
+fn has_transfers(raw: &RawEthscription) -> bool {
+    raw.ethscription_transfers
+        .as_deref()
+        .is_some_and(|transfers| !normalize_transfers(transfers).is_empty())
+}
+
 /// Normalize a raw upstream ethscription into the SDK `Ethscription` shape.
 ///
 /// Handles field renaming:
@@ -127,21 +135,6 @@ pub fn normalize_ethscription(raw: &RawEthscription) -> Ethscription {
         .is_some_and(|uri| uri.contains("vnd.facet.tx+json"));
     let is_esip6 = raw.esip6.unwrap_or(false);
     let is_esip8 = raw.attachment_sha.is_some();
-
-    let has_transfers = raw
-        .ethscription_transfers
-        .as_ref()
-        .map(|transfers| {
-            transfers.iter().any(|t| {
-                let eth_id = t
-                    .ethscription_transaction_hash
-                    .as_deref()
-                    .unwrap_or_default();
-                let tx_hash = t.transaction_hash.as_deref().unwrap_or_default();
-                eth_id != tx_hash && !eth_id.is_empty()
-            })
-        })
-        .unwrap_or(false);
 
     // Attachment fields (only for ESIP-8)
     let (attachment_content_type, attachment_media_type, attachment_path, attachment_sha) =
@@ -185,7 +178,7 @@ pub fn normalize_ethscription(raw: &RawEthscription) -> Ethscription {
             .as_ref()
             .map(value_to_string)
             .unwrap_or_default(),
-        has_transfers,
+        has_transfers: has_transfers(raw),
         is_esip3,
         is_esip4,
         is_esip6,
