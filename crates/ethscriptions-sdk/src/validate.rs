@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use std::sync::LazyLock;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use regex::Regex;
+
 /// Check if a string is a valid Ethereum address (0x-prefixed, 42 chars).
 pub fn is_valid_address(val: &str) -> bool {
     val.starts_with("0x") && is_valid_hex(val, true) && val.len() == 42
@@ -33,53 +39,33 @@ pub fn is_valid_hash(val: &str) -> bool {
     val.len() == expected_len && is_valid_hex(val, has_prefix)
 }
 
-/// Check if a string is a valid data URI.
+/// Check if a string is a valid data URI under the Ethscriptions protocol.
 ///
-/// Validates the structure: `data:[<mediatype>][;base64],<data>`
-/// - Must start with `data:`
-/// - Must contain a comma (the comma separates metadata from data)
-/// - If a mediatype is present, it must contain a `/` (e.g. `text/plain`)
-/// - If `;base64` is present, it must appear right before the comma
+/// The string must match the `REGEXP` of the `DataUri` class in "How to
+/// validate a dataURI" of <https://docs.ethscriptions.com/overview/protocol-specification>,
+/// and when the match holds `;base64`, its data must be strict base64:
+/// decoding it and encoding the bytes again gives the same text.
 pub fn is_valid_data_uri(val: &str) -> bool {
-    let Some(rest) = val.strip_prefix("data:") else {
+    static DATA_URI: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?x)
+            \Adata:
+            (?<mediatype>
+              (?<mimetype> .+? / .+? )?
+              (?<parameters> (?: ; .+? = .+? )* )
+            )?
+            (?<extension>;base64)?
+            ,
+            (?<data>.*)",
+        )
+        .expect("the protocol's data URI pattern compiles")
+    });
+
+    let Some(captures) = DATA_URI.captures(val) else {
         return false;
     };
 
-    // Must contain a comma separating metadata from data
-    let Some(comma_pos) = rest.find(',') else {
-        return false;
-    };
-
-    let metadata = &rest[..comma_pos];
-
-    // Empty metadata is valid (e.g. `data:,hello` = text/plain;charset=US-ASCII)
-    if metadata.is_empty() {
-        return true;
-    }
-
-    // Split metadata into parts by semicolons
-    let parts: Vec<&str> = metadata.split(';').collect();
-    let mediatype = parts[0];
-
-    // If mediatype is non-empty, it must contain a slash (e.g. text/plain)
-    if !mediatype.is_empty() && !mediatype.contains('/') {
-        return false;
-    }
-
-    // If there are parameters, the last one can be "base64"
-    // Other parameters should be key=value pairs
-    for part in &parts[1..] {
-        let trimmed = part.trim();
-        if trimmed == "base64" {
-            continue;
-        }
-        // Parameters should be key=value (e.g. charset=utf-8)
-        if !trimmed.contains('=') {
-            return false;
-        }
-    }
-
-    true
+    captures.name("extension").is_none() || BASE64.decode(&captures["data"]).is_ok()
 }
 
 /// Parse an ethscription ID which can be:
@@ -198,18 +184,18 @@ mod tests {
             is_valid_data_uri("data:text/plain;charset=utf-8;base64,SGVsbG8="),
             true
         );
-        assert_eq!(is_valid_data_uri("data:image/png;base64,iVBOR"), true);
         assert_eq!(
             is_valid_data_uri("data:application/json,{\"key\":\"value\"}"),
             true
         );
+        assert_eq!(is_valid_data_uri("data:text/plain;badparam,hello"), true); // the subtype `.+?` holds ";badparam"
 
         // Invalid URIs
         assert_eq!(is_valid_data_uri("http://example.com"), false);
         assert_eq!(is_valid_data_uri(""), false);
         assert_eq!(is_valid_data_uri("data:"), false); // no comma
         assert_eq!(is_valid_data_uri("data:noslash,hello"), false); // mediatype without /
-        assert_eq!(is_valid_data_uri("data:text/plain;badparam,hello"), false); // param without = and not base64
+        assert_eq!(is_valid_data_uri("data:image/png;base64,iVBOR"), false); // not strict base64
     }
 
     #[test]
