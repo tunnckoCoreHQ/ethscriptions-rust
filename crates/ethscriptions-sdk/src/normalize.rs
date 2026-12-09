@@ -94,7 +94,17 @@ pub(crate) fn timestamp_to_datetime(timestamp_str: &str) -> String {
 fn has_transfers(raw: &RawEthscription) -> bool {
     raw.ethscription_transfers
         .as_deref()
-        .is_some_and(|transfers| !normalize_transfers(transfers).is_empty())
+        .is_some_and(|transfers| transfers.iter().any(|t| !is_creation_event(t)))
+}
+
+/// The transfer that created the ethscription: its transaction is the ethscription's own.
+fn is_creation_event(raw: &RawTransfer) -> bool {
+    let eth_id = raw
+        .ethscription_transaction_hash
+        .as_deref()
+        .unwrap_or_default();
+    let tx_hash = raw.transaction_hash.as_deref().unwrap_or_default();
+    !eth_id.is_empty() && eth_id == tx_hash
 }
 
 /// Normalize a raw upstream ethscription into the SDK `Ethscription` shape.
@@ -212,14 +222,7 @@ pub fn normalize_ethscription(raw: &RawEthscription) -> Ethscription {
 pub fn normalize_transfers(raw_transfers: &[RawTransfer]) -> Vec<EthscriptionTransfer> {
     let mut transfers: Vec<EthscriptionTransfer> = raw_transfers
         .iter()
-        .filter(|raw| {
-            let eth_id = raw
-                .ethscription_transaction_hash
-                .as_deref()
-                .unwrap_or_default();
-            let tx_hash = raw.transaction_hash.as_deref().unwrap_or_default();
-            eth_id.is_empty() || eth_id != tx_hash
-        })
+        .filter(|raw| !is_creation_event(raw))
         .map(|raw| {
             let block_timestamp = raw
                 .block_timestamp
@@ -505,16 +508,18 @@ pub fn numfmt(x: &str, delim: &str) -> String {
     let sign = &x[..x.len() - unsigned.len()];
     let (whole, fraction) = unsigned.split_at(unsigned.find('.').unwrap_or(unsigned.len()));
 
-    let mut result = Vec::new();
-    for (i, ch) in whole.chars().rev().enumerate() {
-        if i > 0 && i % 3 == 0 {
-            result.push(delim.to_string());
+    let digits = whole.chars().count();
+    let mut result = String::with_capacity(x.len() + digits / 3 * delim.len());
+    result.push_str(sign);
+    for (i, ch) in whole.chars().enumerate() {
+        if i > 0 && (digits - i) % 3 == 0 {
+            result.push_str(delim);
         }
-        result.push(ch.to_string());
+        result.push(ch);
     }
-    result.reverse();
+    result.push_str(fraction);
 
-    format!("{sign}{}{fraction}", result.join(""))
+    result
 }
 
 #[cfg(test)]
