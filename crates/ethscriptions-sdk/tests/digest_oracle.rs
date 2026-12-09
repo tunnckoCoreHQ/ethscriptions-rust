@@ -269,7 +269,7 @@ fn broken_hex() -> impl Strategy<Value = String> {
         let hex = lower_hex(text.as_bytes());
         match kind {
             "odd" => hex[..hex.len() - 1].to_string(),
-            "letter" => format!("{}g{}", &hex[..11], &hex[12..]),
+            "letter" => format!("{}g", &hex[..hex.len() - 1]),
             before => format!("{before}{hex}"),
         }
     })
