@@ -7,6 +7,8 @@
 //! ```text
 //! prepare_payload(b"hello", &options)
 //!     // data_uri "data:text/plain,hello", sha of that text, size 5, calldata the same text
+//! build_data_uri(b"<?xml version=\"1.0\"?><note/>", &options)
+//!     // "data:text/plain,%3C%3Fxml...", because XML with no <svg start tag is no SVG image
 //! prepare_payload(file, &PrepareInscribeOptions { gzip: true, source: InputSource::File, ..options })
 //!     // the same data_uri and sha as without gzip; calldata the gzip of data_uri
 //!     // an error when data_uri is more than 10 times the size of that gzip
@@ -35,14 +37,21 @@
 //!
 //! Identity. For every input and option set, `build_data_uri` returns the
 //! built form of the input bytes with the content type of the input:
-//! `application/json` for a JSON object or array, `image/svg+xml` for text
-//! that starts with `<svg`, `text/plain` for other text, `image/png` for bytes
-//! with the PNG signature, `image/jpeg` for bytes with the JPEG signature, and
-//! `application/octet-stream` for other bytes. Without a WebP conversion,
-//! `prepare_payload` returns that content type and data URI. `sha` is the
-//! SHA-256 of `data_uri`, and `size` is the count of input bytes. Gzip and
-//! the preview limit change none of them. The tests in `tests/payload.rs`
-//! state each of these, and RFC 2046, section 4.2, names `image/jpeg`.
+//! `application/json` for a JSON text, which is one object, array, number,
+//! string, `true`, `false`, or `null` with optional white space around it;
+//! `image/svg+xml` for other text whose trimmed form starts with `<svg`, or
+//! starts with `<?xml` and has an `<svg` start tag, the text `<svg`, after
+//! it; `text/plain` for other text, so XML with no `<svg` start tag is plain
+//! text; `image/png` for bytes with the PNG signature, `image/jpeg` for bytes
+//! with the JPEG signature, and `application/octet-stream` for other bytes.
+//! Without a WebP conversion, `prepare_payload` returns that content type and
+//! data URI. `sha` is the SHA-256 of `data_uri`, and `size` is the count of
+//! input bytes. Gzip and the preview limit change none of them. The tests in
+//! `tests/payload.rs` state each of these, RFC 2046, section 4.2, names
+//! `image/jpeg`, and RFC 8259, section 2, says "A JSON text is a serialized
+//! value". Decision by Charlike Mike Reagent (GitHub tunnckoCore),
+//! 2026-12-09: text is image/svg+xml only when it is an SVG document; other
+//! XML is plain text.
 //!
 //! WebP. For every PNG or JPEG input with `optimize` set, input that decodes
 //! as an image gives `content_type` `image/webp` and as `data_uri` the built
@@ -72,7 +81,9 @@
 //!
 //! The model reads only the history. The grammar writes each input as one
 //! class of content, and an image file with its width and height, so the
-//! content type and the image are known without detection. The model writes
+//! content type and the image are known without detection. Text after
+//! `<?xml` ends in an `<svg` start tag, or holds no `s` after the
+//! declaration, so no `<svg` either. The model writes
 //! the built form with an escape table and a base64 writer of its own. It
 //! takes the SHA-256 from the `sha2` crate and the gzip from the `flate2`
 //! encoder at its default level, the libraries that production uses, so the
@@ -93,10 +104,10 @@
 //! 16,384 pixels by 1 in 8-bit RGB, so no image of more than 16,384 pixels a
 //! side is decoded. PNG and JPEG bytes
 //! that do not decode are the signature and at most 32 more bytes, fewer than
-//! the smallest image file of the format. Text that is one JSON number,
-//! string, or literal, and text that starts with `<?xml`, are not generated,
-//! because no rule decides their content type. Other generated inputs hold at
-//! most 100 bytes.
+//! the smallest image file of the format. JSON numbers stay in the range of
+//! `f64`, because serde_json reads no number past it, such as `1e400`, and
+//! no rule decides the content type of such text. Other generated inputs
+//! hold at most 100 bytes.
 
 use std::io::{Cursor, Write};
 
@@ -109,6 +120,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use image::{ColorType, DynamicImage, ImageFormat, RgbaImage};
 use orckales_core::proptest::collection::vec;
+use orckales_core::proptest::num;
 use orckales_core::proptest::prelude::*;
 use orckales_core::proptest::sample::select;
 use orckales_core::serde::Serialize;
@@ -125,8 +137,12 @@ const PREVIEW: &str = "preview";
 const CALLDATA: &str = "calldata";
 
 const JSON_INPUT: &str = "a JSON document";
+const JSON_VALUE: &str = "one JSON number, string, or literal";
 const SVG_INPUT: &str = "an SVG text";
+const XML_SVG: &str = "an SVG text after an XML declaration";
 const TEXT_INPUT: &str = "plain text";
+const XML_TEXT: &str = "an XML text with no `<svg` start tag";
+const SVG_TAG_IN_TEXT: &str = "text with an `<svg` start tag after its start";
 const PNG_INPUT: &str = "bytes with the PNG signature";
 const JPEG_INPUT: &str = "bytes with the JPEG signature";
 const OTHER_BYTES: &str = "other bytes";
@@ -588,11 +604,22 @@ impl Oracle for Prepare {
             layout,
             Some(ColorType::L16 | ColorType::La16 | ColorType::Rgb16 | ColorType::Rgba16)
         );
+        let json = payload.content_type == "application/json";
+        let svg = payload.content_type == "image/svg+xml";
+        let text = payload.content_type == "text/plain";
+        let trimmed = payload.bytes.trim_ascii_start();
+        let container = trimmed.starts_with(b"{") || trimmed.starts_with(b"[");
+        let xml = trimmed.starts_with(b"<?xml");
+        let svg_tag = payload.bytes.windows(4).any(|window| window == b"<svg");
 
         entered(&[
-            (JSON_INPUT, payload.content_type == "application/json"),
-            (SVG_INPUT, payload.content_type == "image/svg+xml"),
-            (TEXT_INPUT, payload.content_type == "text/plain"),
+            (JSON_INPUT, json),
+            (JSON_VALUE, json && !container),
+            (SVG_INPUT, svg),
+            (XML_SVG, svg && xml),
+            (TEXT_INPUT, text),
+            (XML_TEXT, text && xml),
+            (SVG_TAG_IN_TEXT, text && svg_tag),
             (PNG_INPUT, payload.content_type == "image/png"),
             (JPEG_INPUT, payload.content_type == "image/jpeg"),
             (
@@ -637,8 +664,11 @@ fn entered(states: &[(&str, bool)]) -> Vec<String> {
         .collect()
 }
 
-/// A JSON object or array of up to three small values, in the compact form
-/// or with line breaks.
+/// RFC 8259, section 2: a JSON text is one value with optional white space
+/// around it. Here the value is a JSON object or array of up to three small
+/// values, in the compact form or with line breaks, or one number, string,
+/// or literal, such as a finite `f64` or a string of any characters as
+/// serde_json writes it.
 fn json_documents() -> impl Strategy<Value = Vec<u8>> {
     let leaf = prop_oneof![
         any::<i32>().prop_map(|number| json!(number)),
@@ -648,21 +678,64 @@ fn json_documents() -> impl Strategy<Value = Vec<u8>> {
     ];
     let object = vec(("[a-z]{1,4}", leaf.clone()), 0..=3)
         .prop_map(|fields| Value::Object(fields.into_iter().collect()));
-    let array = vec(leaf, 0..=3).prop_map(Value::Array);
+    let array = vec(leaf.clone(), 0..=3).prop_map(Value::Array);
+    let finite = num::f64::POSITIVE
+        | num::f64::NEGATIVE
+        | num::f64::NORMAL
+        | num::f64::SUBNORMAL
+        | num::f64::ZERO;
+    let value = prop_oneof![
+        leaf,
+        finite.prop_map(|number| json!(number)),
+        vec(any::<char>(), 0..12).prop_map(|text| json!(String::from_iter(text))),
+    ];
+    let white_space = select(vec!["", " ", "\t", "\n", "\r"]);
 
-    (prop_oneof![object, array], any::<bool>()).prop_map(|(document, pretty)| {
-        let text = match pretty {
-            true => format!("{document:#}"),
-            false => document.to_string(),
-        };
-        text.into_bytes()
-    })
+    (
+        white_space.clone(),
+        prop_oneof![object, array, value],
+        any::<bool>(),
+        white_space,
+    )
+        .prop_map(|(before, document, pretty, after)| {
+            let text = match pretty {
+                true => format!("{document:#}"),
+                false => document.to_string(),
+            };
+            format!("{before}{text}{after}").into_bytes()
+        })
 }
 
 /// Text that starts with `<svg`, after spaces or a line break in some histories.
 fn svg_texts() -> impl Strategy<Value = Vec<u8>> {
     (select(vec!["", " ", "\n  "]), "[a-z0-9 =\"/<>é]{0,24}")
         .prop_map(|(before, rest)| format!("{before}<svg{rest}").into_bytes())
+}
+
+/// Text that starts with `<?xml`, after spaces or a line break in some
+/// histories, then markup with no `s`, and then an `<svg` start tag for an
+/// SVG text, or nothing for plain text.
+fn xml_texts() -> impl Strategy<Value = (Vec<u8>, &'static str, Option<Image>)> {
+    let declarations = select(vec![
+        "<?xml",
+        "<?xml version=\"1.0\"?>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+    ]);
+    let end = prop_oneof![
+        Just((String::new(), "text/plain")),
+        "[a-z0-9 =\"/<>é]{0,12}".prop_map(|rest| (format!("<svg{rest}"), "image/svg+xml")),
+    ];
+
+    (
+        select(vec!["", " ", "\n  "]),
+        declarations,
+        "[a-rt-z0-9 =\"/<>?!é]{0,12}",
+        end,
+    )
+        .prop_map(|(before, declaration, markup, (end, content_type))| {
+            let text = format!("{before}{declaration}{markup}{end}");
+            (text.into_bytes(), content_type, None)
+        })
 }
 
 /// Text that is no JSON document and no SVG: its first character starts
@@ -742,6 +815,7 @@ fn contents() -> impl Strategy<Value = (Vec<u8>, &'static str, Option<Image>)> {
     prop_oneof![
         json_documents().prop_map(|bytes| (bytes, "application/json", None)),
         svg_texts().prop_map(|bytes| (bytes, "image/svg+xml", None)),
+        xml_texts(),
         plain_texts().prop_map(|bytes| (bytes, "text/plain", None)),
         signature_and_bytes(&PNG_SIGNATURE).prop_map(|bytes| (bytes, "image/png", None)),
         signature_and_bytes(&JPEG_SIGNATURE).prop_map(|bytes| (bytes, "image/jpeg", None)),
@@ -915,9 +989,9 @@ oracle_property!(
     Property {
         id: "payload-prepare",
         law: Law {
-            statement: "For every input and option set, build_data_uri returns the built form of the input bytes with the content type of the input: application/json for a JSON object or array, image/svg+xml for text that starts with `<svg`, text/plain for other text, image/png for bytes with the PNG signature, image/jpeg for bytes with the JPEG signature, and application/octet-stream for other bytes; without a WebP conversion, prepare_payload returns that content type and data_uri; sha is the SHA-256 of data_uri, and size is the count of input bytes. With optimize, PNG or JPEG input that decodes as an image gives content_type image/webp and as data_uri the built form of a WebP image with the same width and height, PNG or JPEG input that does not decode, or decodes as an image wider or taller than 16,383 pixels, gives an error and no panic, and other content is unchanged. data_uri_truncated is the first data_uri_limit characters of data_uri, and then `...` when it left characters out. With gzip set and input from a file or stdin, the calldata is the gzip of data_uri that flate2 writes at its default level, gzipped_size is its size, and prepare_payload returns an error exactly when data_uri is more than 10 times the size of that gzip; otherwise the calldata is the bytes of data_uri and gzipped_size is None",
-            authority: "tests/payload.rs, the tests prepare_builds_and_hashes_the_data_uri to prepare_converts_png_to_webp_when_optimizing and parse_reverses_build_for_text to parse_reverses_build_for_every_byte_value; RFC 2046, section 4.2: the image subtype jpeg is the JPEG format; ESIP-7, Specification: gzipped calldata has the leading bytes 0x1F8B, is unzipped and then processed normally, and is valid only with a compression ratio of 10 or less; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: gzip bytes inside the data URI are not intended; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, PNG or JPEG input that does not decode as an image is refused; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, an image that WebP cannot hold, wider or taller than 16,383 pixels, is refused",
-            limits: "generated image files of at most 8 by 8 pixels as the image encoders write them: PNG in gray, gray and alpha, RGB, and RGBA of 8 or 16 bits, and JPEG in 8-bit gray and RGB, so no palette, interlaced, animated, progressive, or CMYK file; past 8 by 8 pixels only the constructed lines of 16,383 and 16,384 pixels by 1 in 8-bit RGB, so no image of more than 16,384 pixels a side; PNG and JPEG bytes that do not decode are the signature and at most 32 more bytes; the gzip and the SHA-256 come from the libraries that production uses; no text of one JSON number, string, or literal, and no text that starts with `<?xml`; other generated inputs of at most 100 bytes and constructed ones of at most 4,096",
+            statement: "For every input and option set, build_data_uri returns the built form of the input bytes with the content type of the input: application/json for a JSON text, which is one object, array, number, string, true, false, or null with optional white space around it; image/svg+xml for other text whose trimmed form starts with `<svg`, or starts with `<?xml` and has an `<svg` start tag, the text `<svg`, after it; text/plain for other text, so XML with no `<svg` start tag is plain text; image/png for bytes with the PNG signature, image/jpeg for bytes with the JPEG signature, and application/octet-stream for other bytes; without a WebP conversion, prepare_payload returns that content type and data_uri; sha is the SHA-256 of data_uri, and size is the count of input bytes. With optimize, PNG or JPEG input that decodes as an image gives content_type image/webp and as data_uri the built form of a WebP image with the same width and height, PNG or JPEG input that does not decode, or decodes as an image wider or taller than 16,383 pixels, gives an error and no panic, and other content is unchanged. data_uri_truncated is the first data_uri_limit characters of data_uri, and then `...` when it left characters out. With gzip set and input from a file or stdin, the calldata is the gzip of data_uri that flate2 writes at its default level, gzipped_size is its size, and prepare_payload returns an error exactly when data_uri is more than 10 times the size of that gzip; otherwise the calldata is the bytes of data_uri and gzipped_size is None",
+            authority: "tests/payload.rs, the tests prepare_builds_and_hashes_the_data_uri to prepare_converts_png_to_webp_when_optimizing and parse_reverses_build_for_text to parse_reverses_build_for_every_byte_value; RFC 2046, section 4.2: the image subtype jpeg is the JPEG format; RFC 8259, section 2: A JSON text is a serialized value; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: text is image/svg+xml only when it is an SVG document; other XML is plain text; ESIP-7, Specification: gzipped calldata has the leading bytes 0x1F8B, is unzipped and then processed normally, and is valid only with a compression ratio of 10 or less; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: gzip bytes inside the data URI are not intended; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, PNG or JPEG input that does not decode as an image is refused; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, an image that WebP cannot hold, wider or taller than 16,383 pixels, is refused",
+            limits: "generated image files of at most 8 by 8 pixels as the image encoders write them: PNG in gray, gray and alpha, RGB, and RGBA of 8 or 16 bits, and JPEG in 8-bit gray and RGB, so no palette, interlaced, animated, progressive, or CMYK file; past 8 by 8 pixels only the constructed lines of 16,383 and 16,384 pixels by 1 in 8-bit RGB, so no image of more than 16,384 pixels a side; PNG and JPEG bytes that do not decode are the signature and at most 32 more bytes; the gzip and the SHA-256 come from the libraries that production uses; JSON numbers in the range of f64, so no number such as `1e400`, which serde_json does not read; other generated inputs of at most 100 bytes and constructed ones of at most 4,096",
         },
         owns: &[
             "src/encode.rs#prepare_payload",
@@ -927,8 +1001,12 @@ oracle_property!(
         histories: Histories::generated(payloads())
             .fixed_seeds(&[1, 2])
             .state(JSON_INPUT)
+            .state(JSON_VALUE)
             .state(SVG_INPUT)
+            .state(XML_SVG)
             .state(TEXT_INPUT)
+            .state(XML_TEXT)
+            .state(SVG_TAG_IN_TEXT)
             .state(PNG_INPUT)
             .state(JPEG_INPUT)
             .state(OTHER_BYTES)
@@ -952,12 +1030,34 @@ oracle_property!(
             .constructed("a JSON object", &[JSON_INPUT], |base| {
                 of_class(base, br#"{"name":"test","list":[1,2,3]}"#, "application/json")
             })
+            .constructed("a JSON number with an exponent", &[JSON_VALUE, JSON_INPUT], |base| {
+                of_class(base, b" -1.5E+3\n", "application/json")
+            })
+            .constructed("a JSON string with escapes", &[JSON_VALUE, JSON_INPUT], |base| {
+                of_class(base, br#""caf\u00e9 \/ \"<svg\"""#, "application/json")
+            })
             .constructed("an SVG after a line break", &[SVG_INPUT], |base| {
                 let svg = b"\n<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
                 of_class(base, svg, "image/svg+xml")
             })
+            .constructed("an SVG after an XML declaration and a doctype", &[XML_SVG, SVG_INPUT], |base| {
+                let svg = concat!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                    "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" ",
+                    "\"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n",
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+                );
+                of_class(base, svg.as_bytes(), "image/svg+xml")
+            })
             .constructed("text with a percent and a multi-byte character", &[TEXT_INPUT], |base| {
                 of_class(base, "hello 100% \u{e9}toile".as_bytes(), "text/plain")
+            })
+            .constructed("an XML note about an svg", &[XML_TEXT, TEXT_INPUT], |base| {
+                let note = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<note>an svg icon</note>";
+                of_class(base, note, "text/plain")
+            })
+            .constructed("text with an SVG after a word", &[SVG_TAG_IN_TEXT, TEXT_INPUT], |base| {
+                of_class(base, b"icon: <svg xmlns=\"http://www.w3.org/2000/svg\"/>", "text/plain")
             })
             .constructed("the PNG signature alone", &[PNG_INPUT], |base| {
                 of_class(base, &PNG_SIGNATURE, "image/png")
@@ -1165,6 +1265,19 @@ oracle_property!(
         HistoryRef::Constructed("a JSON object"),
         |trace, payload| {
             change_ready(trace, payload, |ready| ready.content_type = "text/plain".to_string())
+        },
+    )
+    .calibrate_trace(
+        "an XML note as an SVG image",
+        IDENTITY,
+        HistoryRef::Constructed("an XML note about an svg"),
+        |trace, payload| {
+            let svg = Payload {
+                content_type: "image/svg+xml",
+                ..payload.clone()
+            };
+            let ready = promise(&svg, svg.content_type, &built_form(&svg)).ready;
+            trace.replace("prepared", Prepared::Ready(ready))
         },
     )
     .calibrate_trace(

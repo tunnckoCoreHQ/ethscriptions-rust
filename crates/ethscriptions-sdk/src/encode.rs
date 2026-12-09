@@ -134,7 +134,9 @@ pub fn detect_content_type(bytes: &[u8]) -> String {
         }
 
         let trimmed = text.trim();
-        if trimmed.starts_with("<svg") || trimmed.starts_with("<?xml") {
+        let svg = trimmed.starts_with("<svg")
+            || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"));
+        if svg {
             return "image/svg+xml".to_string();
         }
 
