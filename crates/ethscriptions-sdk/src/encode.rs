@@ -287,10 +287,9 @@ pub fn optimize_image(bytes: &[u8], content_type: &str) -> Result<Option<Vec<u8>
 
 fn optimize_to_webp(bytes: &[u8], quality: f32) -> Result<Vec<u8>, ApiError> {
     let image = image::load_from_memory(bytes)
-        .map_err(|e| ApiError::bad_request(format!("Failed to decode image: {e}")))?;
-    let encoder = webp::Encoder::from_image(&image)
-        .map_err(|e| ApiError::internal(format!("Failed to prepare WebP image: {e}")))?;
-    let webp = encoder.encode(quality);
+        .map_err(|e| ApiError::bad_request(format!("Failed to decode image: {e}")))?
+        .to_rgba8();
+    let webp = webp::Encoder::from_rgba(&image, image.width(), image.height()).encode(quality);
     Ok(webp.to_vec())
 }
 
