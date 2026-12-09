@@ -14,7 +14,7 @@
 //!     // calldata is the data URI, because gzip applies to file and stdin input only
 //! prepare_payload(png, &PrepareInscribeOptions { optimize: true, ..options })
 //!     // content_type "image/webp", data_uri a WebP image of the same width and height
-//!     // an error when the PNG or JPEG bytes do not decode as an image
+//!     // an error when the bytes do not decode, or decode wider or taller than 16,383 pixels
 //! prepare_payload(b"hello world", &PrepareInscribeOptions { data_uri_limit: 10, ..options })
 //!     // data_uri_truncated "data:text/...", and data_uri is whole
 //! ```
@@ -47,11 +47,15 @@
 //! WebP. For every PNG or JPEG input with `optimize` set, input that decodes
 //! as an image gives `content_type` `image/webp` and as `data_uri` the built
 //! form of a WebP image with the same width and height. Input that does not
-//! decode gives an error. `optimize` keeps other content as it is. The tests
-//! `prepare_converts_png_to_webp_when_optimizing` and
+//! decode, or decodes as an image wider or taller than the 16,383 pixels that
+//! WebP holds, gives an error and no panic. `optimize` keeps other content as
+//! it is. The tests `prepare_converts_png_to_webp_when_optimizing` and
 //! `prepare_keeps_non_image_input_when_optimizing` state the conversion.
 //! Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with
 //! optimize, PNG or JPEG input that does not decode as an image is refused.
+//! Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with
+//! optimize, an image that WebP cannot hold, wider or taller than 16,383
+//! pixels, is refused.
 //!
 //! Preview. For every input and limit, `data_uri_truncated` is the first
 //! `data_uri_limit` characters of `data_uri`, and then `...` when it left
@@ -76,14 +80,18 @@
 //! choice of the encoder, so the check accepts any data URI with the WebP
 //! header whose base64 text the `webp` decoder reads as an image of that
 //! width and height, and then owes the digest, the preview, and the calldata
-//! of that data URI. Runs of one letter put the data URI at exactly 10 times
-//! the size of its gzip, and at one byte more.
+//! of that data URI. The driver records a panic of `prepare_payload` in the
+//! place of its result. Runs of one letter put the data URI at exactly 10
+//! times the size of its gzip, and at one byte more. Lines of 16,383 and
+//! 16,384 pixels put an image at the side of WebP, and one pixel past it.
 //!
-//! The oracle does not establish the following. Image files hold at most 8
-//! by 8 pixels, as the `image` encoders write them: PNG in gray, gray and
-//! alpha, RGB, and RGBA of 8 or 16 bits, and JPEG in 8-bit gray and RGB. So no
-//! palette, interlaced, animated, progressive, or CMYK file is generated, and
-//! no image wider or higher than the 16,383 pixels of WebP. PNG and JPEG bytes
+//! The oracle does not establish the following. Generated image files hold at
+//! most 8 by 8 pixels, as the `image` encoders write them: PNG in gray, gray
+//! and alpha, RGB, and RGBA of 8 or 16 bits, and JPEG in 8-bit gray and RGB.
+//! So no palette, interlaced, animated, progressive, or CMYK file is
+//! generated. Images past 8 by 8 pixels are the constructed lines of 16,383 and
+//! 16,384 pixels by 1 in 8-bit RGB, so no image of more than 16,384 pixels a
+//! side is decoded. PNG and JPEG bytes
 //! that do not decode are the signature and at most 32 more bytes, fewer than
 //! the smallest image file of the format. Text that is one JSON number,
 //! string, or literal, and text that starts with `<?xml`, are not generated,
@@ -106,7 +114,7 @@ use orckales_core::proptest::sample::select;
 use orckales_core::serde::Serialize;
 use orckales_core::serde_json::{Value, json};
 use orckales_core::{
-    Histories, HistoryRef, Law, Observer, Oracle, Property, Trace, Verdict, differs,
+    Histories, HistoryRef, Law, Observer, Oracle, Property, Trace, Verdict, caught, differs,
     oracle_property, violation,
 };
 use sha2::{Digest, Sha256};
@@ -137,6 +145,8 @@ const A_CONVERSION: &str = "optimize for an image that decodes";
 const A_GRAY_CONVERSION: &str = "optimize for a gray image";
 const A_DEEP_CONVERSION: &str = "optimize for an image of 16-bit channels";
 const NO_IMAGE: &str = "optimize for PNG or JPEG bytes that do not decode";
+const AT_THE_WEBP_SIDE: &str = "optimize for an image 16,383 pixels wide or tall";
+const PAST_THE_WEBP_SIDE: &str = "optimize for an image wider or taller than WebP holds";
 
 /// The signature and the first chunk name of a PNG file, as in `tests/payload.rs`.
 const PNG_SIGNATURE: [u8; 16] = [
@@ -146,6 +156,10 @@ const PNG_SIGNATURE: [u8; 16] = [
 const JPEG_SIGNATURE: [u8; 3] = [0xFF, 0xD8, 0xFF];
 /// ESIP-7: calldata is invalid when its content is more than 10 times its size.
 const MAX_RATIO: usize = 10;
+/// Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with
+/// optimize, an image that WebP cannot hold, wider or taller than 16,383
+/// pixels, is refused.
+const MAX_WEBP_SIDE: u32 = 16_383;
 
 const PNG: Format = (ImageFormat::Png, "image/png");
 const JPEG: Format = (ImageFormat::Jpeg, "image/jpeg");
@@ -203,11 +217,14 @@ struct Ready {
     size: usize,
 }
 
+/// What `prepare_payload` did: it returned a payload or an error, or it
+/// panicked with this message.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(crate = "orckales_core::serde")]
 enum Prepared {
     Ready(Ready),
     Refused,
+    Panicked(String),
 }
 
 /// The calldata in lower hex, and what `gzipped_size` says about it.
@@ -224,8 +241,9 @@ enum Content {
     Input,
     /// The built form, with `image/webp`, of a WebP image of this size.
     Webp { width: u32, height: u32 },
-    /// None: the input has the type of an image and decodes as none.
-    NoImage,
+    /// None: the input has the type of an image, and decodes as none or as
+    /// one that WebP cannot hold.
+    NoWebp,
 }
 
 struct Owed {
@@ -342,15 +360,20 @@ fn of_image_type(payload: &Payload) -> bool {
     ["image/png", "image/jpeg"].contains(&payload.content_type)
 }
 
+fn past_the_webp_side(image: &Image) -> bool {
+    image.width > MAX_WEBP_SIDE || image.height > MAX_WEBP_SIDE
+}
+
 /// Identity and WebP: the data URI of one history.
 fn owed(payload: &Payload) -> Owed {
-    let content = match (payload.optimize && of_image_type(payload), payload.image) {
+    let webp_image = payload.image.filter(|image| !past_the_webp_side(image));
+    let content = match (payload.optimize && of_image_type(payload), webp_image) {
         (false, _) => Content::Input,
         (true, Some(image)) => Content::Webp {
             width: image.width,
             height: image.height,
         },
-        (true, None) => Content::NoImage,
+        (true, None) => Content::NoWebp,
     };
 
     Owed {
@@ -400,7 +423,7 @@ fn webp_data_uri(
         .first("prepared")
         .and_then(|prepared| prepared.get("Ready"));
     let Some(ready) = ready else {
-        return Err("prepare_payload refused an image that decodes".to_string());
+        return Err("prepare_payload returned no data URI for an image that decodes".to_string());
     };
     let content_type = &ready["content_type"];
     if content_type != "image/webp" {
@@ -437,7 +460,7 @@ fn promised(payload: &Payload, trace: &Trace, owed: &Owed) -> Result<Option<Prom
         Content::Input => Ok(Some(promise(payload, payload.content_type, &owed.built))),
         Content::Webp { width, height } => webp_data_uri(payload, trace, width, height)
             .map(|data_uri| Some(promise(payload, "image/webp", &data_uri))),
-        Content::NoImage => Ok(None),
+        Content::NoWebp => Ok(None),
     }
 }
 
@@ -482,7 +505,8 @@ impl Oracle for Prepare {
         owed(payload)
     }
 
-    /// The driver records the calldata in hex, or `Refused` for an error.
+    /// The driver records the calldata in hex, `Refused` for an error, and
+    /// `Panicked` for a panic.
     fn driver(&self, payload: &Payload, observe: &mut Observer) {
         let uri_options = DataUriOptions {
             skip_content_type: payload.skip_content_type,
@@ -498,9 +522,16 @@ impl Oracle for Prepare {
             skip_content_type: payload.skip_content_type,
             data_uri_limit: payload.data_uri_limit,
         };
-        let Ok(prepared) = prepare_payload(&payload.bytes, &options) else {
-            observe.observe("prepared", Prepared::Refused);
-            return;
+        let prepared = match caught(|| prepare_payload(&payload.bytes, &options)) {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(_)) => {
+                observe.observe("prepared", Prepared::Refused);
+                return;
+            }
+            Err(panic) => {
+                observe.observe("prepared", Prepared::Panicked(panic));
+                return;
+            }
         };
 
         observe.observe(
@@ -545,6 +576,9 @@ impl Oracle for Prepare {
         let converted = matches!(owed.content, Content::Webp { .. });
         let length = owed.built.len();
         let at_the_ratio = MAX_RATIO * gzip(owed.built.as_bytes()).len();
+        let optimized_image = payload.image.filter(|_| payload.optimize);
+        let at_the_side = optimized_image
+            .is_some_and(|image| image.width == MAX_WEBP_SIDE || image.height == MAX_WEBP_SIDE);
         let layout = payload.image.map(|image| image.layout);
         let gray = matches!(
             layout,
@@ -582,7 +616,15 @@ impl Oracle for Prepare {
             (A_CONVERSION, converted),
             (A_GRAY_CONVERSION, converted && gray),
             (A_DEEP_CONVERSION, converted && deep),
-            (NO_IMAGE, matches!(owed.content, Content::NoImage)),
+            (
+                NO_IMAGE,
+                payload.optimize && of_image_type(payload) && payload.image.is_none(),
+            ),
+            (AT_THE_WEBP_SIDE, at_the_side),
+            (
+                PAST_THE_WEBP_SIDE,
+                optimized_image.is_some_and(|image| past_the_webp_side(&image)),
+            ),
         ])
     }
 }
@@ -753,22 +795,49 @@ fn of_class(base: &Payload, bytes: &[u8], content_type: &'static str) -> Payload
 /// An image file whose size and pixels come from the base: 2 to 8 pixels
 /// wide, and 1 to 8 pixels high.
 fn image_of(base: &Payload, format: Format, layout: ColorType, optimize: bool) -> Payload {
-    let width = 2 + (base.bytes.len() % 7) as u32;
-    let height = 1 + (base.data_uri_limit % 8) as u32;
+    let image = Image {
+        width: 2 + (base.bytes.len() % 7) as u32,
+        height: 1 + (base.data_uri_limit % 8) as u32,
+        layout,
+    };
     let pixels = base
         .bytes
         .iter()
         .copied()
         .chain(0..=u8::MAX)
         .cycle()
-        .take(4 * (width * height) as usize)
+        .take(4 * (image.width * image.height) as usize)
         .collect();
+
+    file_of(base, format, image, pixels, optimize)
+}
+
+/// An image file in 8-bit RGB of this size, with `optimize`, in one color
+/// from the base.
+fn line_of(base: &Payload, format: Format, width: u32, height: u32) -> Payload {
     let image = Image {
         width,
         height,
-        layout,
+        layout: ColorType::Rgb8,
     };
+    let color = base.bytes.first().copied().unwrap_or(0);
 
+    file_of(
+        base,
+        format,
+        image,
+        vec![color; 4 * (width * height) as usize],
+        true,
+    )
+}
+
+fn file_of(
+    base: &Payload,
+    format: Format,
+    image: Image,
+    pixels: Vec<u8>,
+    optimize: bool,
+) -> Payload {
     Payload {
         bytes: file(&image, pixels, format.0),
         content_type: format.1,
@@ -846,9 +915,9 @@ oracle_property!(
     Property {
         id: "payload-prepare",
         law: Law {
-            statement: "For every input and option set, build_data_uri returns the built form of the input bytes with the content type of the input: application/json for a JSON object or array, image/svg+xml for text that starts with `<svg`, text/plain for other text, image/png for bytes with the PNG signature, image/jpeg for bytes with the JPEG signature, and application/octet-stream for other bytes; without a WebP conversion, prepare_payload returns that content type and data_uri; sha is the SHA-256 of data_uri, and size is the count of input bytes. With optimize, PNG or JPEG input that decodes as an image gives content_type image/webp and as data_uri the built form of a WebP image with the same width and height, PNG or JPEG input that does not decode is refused, and other content is unchanged. data_uri_truncated is the first data_uri_limit characters of data_uri, and then `...` when it left characters out. With gzip set and input from a file or stdin, the calldata is the gzip of data_uri that flate2 writes at its default level, gzipped_size is its size, and prepare_payload returns an error exactly when data_uri is more than 10 times the size of that gzip; otherwise the calldata is the bytes of data_uri and gzipped_size is None",
-            authority: "tests/payload.rs, the tests prepare_builds_and_hashes_the_data_uri to prepare_converts_png_to_webp_when_optimizing and parse_reverses_build_for_text to parse_reverses_build_for_every_byte_value; RFC 2046, section 4.2: the image subtype jpeg is the JPEG format; ESIP-7, Specification: gzipped calldata has the leading bytes 0x1F8B, is unzipped and then processed normally, and is valid only with a compression ratio of 10 or less; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: gzip bytes inside the data URI are not intended; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, PNG or JPEG input that does not decode as an image is refused",
-            limits: "image files of at most 8 by 8 pixels as the image encoders write them: PNG in gray, gray and alpha, RGB, and RGBA of 8 or 16 bits, and JPEG in 8-bit gray and RGB, so no palette, interlaced, animated, progressive, or CMYK file, and no image past the 16,383 pixels a side of WebP; PNG and JPEG bytes that do not decode are the signature and at most 32 more bytes; the gzip and the SHA-256 come from the libraries that production uses; no text of one JSON number, string, or literal, and no text that starts with `<?xml`; other generated inputs of at most 100 bytes and constructed ones of at most 4,096",
+            statement: "For every input and option set, build_data_uri returns the built form of the input bytes with the content type of the input: application/json for a JSON object or array, image/svg+xml for text that starts with `<svg`, text/plain for other text, image/png for bytes with the PNG signature, image/jpeg for bytes with the JPEG signature, and application/octet-stream for other bytes; without a WebP conversion, prepare_payload returns that content type and data_uri; sha is the SHA-256 of data_uri, and size is the count of input bytes. With optimize, PNG or JPEG input that decodes as an image gives content_type image/webp and as data_uri the built form of a WebP image with the same width and height, PNG or JPEG input that does not decode, or decodes as an image wider or taller than 16,383 pixels, gives an error and no panic, and other content is unchanged. data_uri_truncated is the first data_uri_limit characters of data_uri, and then `...` when it left characters out. With gzip set and input from a file or stdin, the calldata is the gzip of data_uri that flate2 writes at its default level, gzipped_size is its size, and prepare_payload returns an error exactly when data_uri is more than 10 times the size of that gzip; otherwise the calldata is the bytes of data_uri and gzipped_size is None",
+            authority: "tests/payload.rs, the tests prepare_builds_and_hashes_the_data_uri to prepare_converts_png_to_webp_when_optimizing and parse_reverses_build_for_text to parse_reverses_build_for_every_byte_value; RFC 2046, section 4.2: the image subtype jpeg is the JPEG format; ESIP-7, Specification: gzipped calldata has the leading bytes 0x1F8B, is unzipped and then processed normally, and is valid only with a compression ratio of 10 or less; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: gzip bytes inside the data URI are not intended; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, PNG or JPEG input that does not decode as an image is refused; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, an image that WebP cannot hold, wider or taller than 16,383 pixels, is refused",
+            limits: "generated image files of at most 8 by 8 pixels as the image encoders write them: PNG in gray, gray and alpha, RGB, and RGBA of 8 or 16 bits, and JPEG in 8-bit gray and RGB, so no palette, interlaced, animated, progressive, or CMYK file; past 8 by 8 pixels only the constructed lines of 16,383 and 16,384 pixels by 1 in 8-bit RGB, so no image of more than 16,384 pixels a side; PNG and JPEG bytes that do not decode are the signature and at most 32 more bytes; the gzip and the SHA-256 come from the libraries that production uses; no text of one JSON number, string, or literal, and no text that starts with `<?xml`; other generated inputs of at most 100 bytes and constructed ones of at most 4,096",
         },
         owns: &[
             "src/encode.rs#prepare_payload",
@@ -878,6 +947,8 @@ oracle_property!(
             .state(A_GRAY_CONVERSION)
             .state(A_DEEP_CONVERSION)
             .state(NO_IMAGE)
+            .state(AT_THE_WEBP_SIDE)
+            .state(PAST_THE_WEBP_SIDE)
             .constructed("a JSON object", &[JSON_INPUT], |base| {
                 of_class(base, br#"{"name":"test","list":[1,2,3]}"#, "application/json")
             })
@@ -978,6 +1049,18 @@ oracle_property!(
             .constructed("optimize for the JPEG signature alone", &[NO_IMAGE, JPEG_INPUT], |base| Payload {
                 optimize: true,
                 ..of_class(base, &JPEG_SIGNATURE, "image/jpeg")
+            })
+            .constructed("optimize for a PNG image 16,383 pixels wide", &[AT_THE_WEBP_SIDE, A_CONVERSION], |base| {
+                line_of(base, PNG, MAX_WEBP_SIDE, 1)
+            })
+            .constructed("optimize for a JPEG image 16,383 pixels tall", &[AT_THE_WEBP_SIDE, A_CONVERSION], |base| {
+                line_of(base, JPEG, 1, MAX_WEBP_SIDE)
+            })
+            .constructed("optimize for a PNG image 16,384 pixels wide", &[PAST_THE_WEBP_SIDE, PNG_INPUT], |base| {
+                line_of(base, PNG, MAX_WEBP_SIDE + 1, 1)
+            })
+            .constructed("optimize for a JPEG image 16,384 pixels tall", &[PAST_THE_WEBP_SIDE, JPEG_INPUT], |base| {
+                line_of(base, JPEG, 1, MAX_WEBP_SIDE + 1)
             }),
         work: None,
     }
@@ -1117,7 +1200,16 @@ oracle_property!(
         HistoryRef::Constructed("optimize for a gray PNG image"),
         |trace, _| trace.replace("prepared", Prepared::Refused),
     )
-    .with_difference("refused an image that decodes")
+    .with_difference("returned no data URI for an image that decodes")
+    .calibrate_trace(
+        "a panic for an image wider than WebP holds",
+        WEBP,
+        HistoryRef::Constructed("optimize for a PNG image 16,384 pixels wide"),
+        |trace, _| {
+            let panic = "called `Result::unwrap()` on an `Err` value: VP8_ENC_ERROR_BAD_DIMENSION";
+            trace.replace("prepared", Prepared::Panicked(panic.to_string()))
+        },
+    )
     .calibrate_trace(
         "the PNG signature kept",
         WEBP,
