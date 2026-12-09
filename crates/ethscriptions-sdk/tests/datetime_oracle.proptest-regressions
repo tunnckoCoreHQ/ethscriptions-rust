@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 58054507291c0b699c04c472cda4341285e928aa5699166e4f69e07f30355314 # shrinks to Stamp { seconds: 0, written: Number }
+cc c56ec077a1e56eb4df25f144f2ec6b88cb5e5931fca4367426ffae36a5cbea2c # shrinks to Stamp { seconds: -2, written: Number }

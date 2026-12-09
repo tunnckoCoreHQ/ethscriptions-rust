@@ -7,7 +7,7 @@
 //! ```text
 //! Record::from(raw).normalized.block_datetime
 //!     // "2023-11-14T22:13:20.000Z" when block_timestamp is 1700000000, "1700000000", or "1700000000.0"
-//!     // "" when block_timestamp is missing, "abc", 1700000000.5, or past the range of chrono
+//!     // "" when block_timestamp is missing, "abc", 1700000000.5, -1, or 253402300800
 //! record.transfers()[0].block_datetime, record.owners().latest_transfer_datetime
 //!     // the same text for the same block_timestamp
 //! client.fetch_recent_pulse(query).await?.result[0].block_datetime
@@ -18,48 +18,58 @@
 //! `to_rfc3339()` writes 1700000000 as `2023-11-14T22:13:20+00:00`, and
 //! `parse().unwrap_or(0)` turns "1700000000.0", 1700000000.5, and a missing
 //! field into `1970-01-01T00:00:00.000Z`, a real second that the block does
-//! not have.
+//! not have. Chrono also writes 253402300800 as `+10000-01-01T00:00:00.000Z`
+//! and -62167219201 as `-0001-12-31T23:59:59.000Z`, which are not the form.
 //!
-//! Two parts decide the text. The whole count is the value read as a number
+//! Three parts decide the text. The whole count is the value read as a number
 //! of seconds: a JSON number with no fraction, or ASCII digits as text, with
 //! or without one `.0` ending, which upstream writes for some numbers. The
-//! form writes that second in UTC, with milliseconds that are always zero.
+//! range runs from 0, the first second of 1970, to 253402300799, the last
+//! second of 9999. The form writes that second in UTC, with milliseconds that
+//! are always zero.
 //!
 //! Whole seconds. For every upstream `block_timestamp` that is a whole count
-//! from 0 to 253402300799, the last second of 9999, each datetime above is
-//! that second in UTC, as YYYY-MM-DDTHH:MM:SS.000Z. A JSON number such as
-//! 1700000000.0 or -0.0 has no fraction, so it is a whole count. When the law
-//! breaks, a pulse event and a record give two texts for one second.
+//! in the range, each datetime above is that second in UTC, as
+//! YYYY-MM-DDTHH:MM:SS.000Z. A JSON number such as 1700000000.0 or -0.0 has no
+//! fraction, so it is a whole count. When the law breaks, a pulse event and a
+//! record give two texts for one second.
 //!
 //! No datetime. For every other value, each datetime above is "": no field,
 //! `null`, empty text, text that is not digits, a bool, a list, an object, a
-//! fraction such as 1700000000.5 or "1700000000.5", and a whole count past the
-//! range of chrono, which ends at +262143-12-31T23:59:59Z. When the law
-//! breaks, a caller sees a real second, usually 1970-01-01T00:00:00.000Z, for
-//! a block whose time is not known.
+//! fraction such as 1700000000.5 or "1700000000.5", a negative count such as
+//! -1 or "-1", and a count past 253402300799, up to and past the range of
+//! chrono. When the law breaks, a caller sees a real second, usually
+//! 1970-01-01T00:00:00.000Z, for a block whose time is not known, or a year
+//! with a sign, which a reader of the form rejects.
 //!
 //! Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: every
 //! datetime of the SDK is UTC in the form YYYY-MM-DDTHH:MM:SS.000Z, and a
 //! timestamp that is not a whole count of seconds gives an empty string.
+//! Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: a block
+//! timestamp is a whole count of seconds from 0 to 253402300799, the last
+//! second of year 9999; any other value gives an empty string.
 //!
 //! The model reads the upstream value of the history. It decides the whole
-//! count, takes the day from chrono's calendar, and writes the rest itself, so
-//! it does not share the RFC 3339 writer of production. The driver builds a
-//! record without transfers and a record with one transfer, both with the
-//! value, and serves the value as one event to `fetch_recent_pulse` from a
-//! local stub. It records the six texts, and the check compares each one with
-//! the owed text, under the law of that text. Histories write a count as a
-//! JSON number, a JSON number with `.0`, digits, and digits with `.0`, write
-//! half a second as a number and as text, and add -0.0, no field, `null`, and
-//! values that are not numbers. Counts come from the edges of the day and the
-//! calendar, the whole range to the end of 9999, and past chrono.
+//! count and the range, takes the day from chrono's calendar, and writes the
+//! rest itself, so it does not share the RFC 3339 writer of production. The
+//! driver builds a record without transfers and a record with one transfer,
+//! both with the value, and serves the value as one event to
+//! `fetch_recent_pulse` from a local stub. It records the six texts, and the
+//! check compares each one with the owed text, under the law of that text.
+//! Histories write a count as a JSON number, a JSON number with `.0`, digits,
+//! and digits with `.0`, write half a second as a number and as text, and add
+//! -0.0, no field, `null`, and values that are not numbers. A negative count
+//! as text starts with `-`. Counts come from the edges of the day and the
+//! calendar, the range, before 1970 and after 9999 inside the range of
+//! chrono, and past both ends of chrono, with the counts at each end of these
+//! and at the ends of `i64` and `u64`.
 //!
-//! The oracle does not establish the following. Counts below 0, and counts
-//! from 253402300800 to the end of chrono, are not generated: the decision
-//! does not say whether a count can be negative, and the form has no room for
-//! a year of five digits. Text with a sign, leading zeros, white space, an
+//! The oracle does not establish the following. Counts below
+//! -9223372036854775808 and past 18446744073709551615, where the integers of
+//! a JSON number end, are not generated. Text with a plus sign, a minus sign
+//! before a count of zero such as "-0", leading zeros, white space, an
 //! exponent, digits of another script, or more than one zero after the point
-//! is not generated, because the decision does not say whether it is a whole
+//! is not generated, because the decisions do not say whether it is a whole
 //! count. The pulse feed is observed only for a present value, because an
 //! event without `block_timestamp` fails the whole response. The record and
 //! its transfer carry the same value, so nothing here says which of the two
@@ -94,19 +104,24 @@ const DOT_ZERO: &str = "digits with a .0 ending";
 const A_FRACTION: &str = "a fraction";
 const NO_VALUE: &str = "no value";
 const NOT_A_NUMBER: &str = "a value that is not a number";
+const BEFORE_1970: &str = "a count before 1970";
+const AFTER_9999: &str = "a count after 9999";
+const BEFORE_CHRONO: &str = "a count before the range of chrono";
 const PAST_CHRONO: &str = "a count past the range of chrono";
 const THE_FIRST_SECOND: &str = "the first second of 1970";
 const THE_LAST_SECOND: &str = "the last second of 9999";
+const THE_LAST_SECOND_OF_1969: &str = "the last second of 1969";
+const THE_FIRST_SECOND_OF_10000: &str = "the first second of 10000";
 
 const ETHSCRIPTION: &str = "0xe7";
 const TRANSFER: &str = "0xf1";
 const THE_EPOCH: &str = "1970-01-01T00:00:00.000Z";
 
-/// 9999-12-31T23:59:59Z, the last second that the form can write.
-const LAST_SECOND_OF_9999: u64 = 253_402_300_799;
+/// 9999-12-31T23:59:59Z, the last second of the range.
+const LAST_SECOND_OF_9999: i128 = 253_402_300_799;
 
 /// Counts at the edges of a minute, a day, a leap day, and a century.
-const EDGES: [u64; 9] = [
+const EDGES: [i128; 9] = [
     0,
     1,
     59,
@@ -118,9 +133,34 @@ const EDGES: [u64; 9] = [
     LAST_SECOND_OF_9999,
 ];
 
+/// -262144-01-01T00:00:00Z, the first second that chrono represents.
+fn first_second_of_chrono() -> i128 {
+    DateTime::<Utc>::MIN_UTC.timestamp().into()
+}
+
 /// +262143-12-31T23:59:59Z, the last second that chrono represents.
-fn last_second_of_chrono() -> u64 {
-    DateTime::<Utc>::MAX_UTC.timestamp() as u64
+fn last_second_of_chrono() -> i128 {
+    DateTime::<Utc>::MAX_UTC.timestamp().into()
+}
+
+/// Counts at the ends of the range, of the range of chrono, and of the
+/// integers of a JSON number.
+fn ends() -> Vec<i128> {
+    let first = first_second_of_chrono();
+    let last = last_second_of_chrono();
+
+    vec![
+        -1,
+        LAST_SECOND_OF_9999 + 1,
+        first - 1,
+        first,
+        last,
+        last + 1,
+        i64::MIN.into(),
+        i64::MAX.into(),
+        i128::from(i64::MAX) + 1,
+        u64::MAX.into(),
+    ]
 }
 
 /// How upstream writes the count `seconds` of a stamp, or which other value it
@@ -148,9 +188,11 @@ enum Written {
     NotANumber(Value),
 }
 
+/// A count from -9223372036854775808 to 18446744073709551615, the integers of
+/// a JSON number, and how upstream writes it.
 #[derive(Clone, Debug)]
 struct Stamp {
-    seconds: u64,
+    seconds: i128,
     written: Written,
 }
 
@@ -176,17 +218,17 @@ fn upstream(stamp: &Stamp) -> Option<Value> {
 
 /// The whole count of seconds that a value writes, if it writes one: a JSON
 /// number with no fraction, or ASCII digits as text, with or without one `.0`
-/// ending. Digits too many for a `u64` are past the range of chrono.
-fn whole_count(value: &Value) -> Option<u64> {
+/// ending. Text with a `-` is never a count in the range, so it is not read.
+fn whole_count(value: &Value) -> Option<i128> {
     match value {
         Value::Number(number) => {
             let float = number.as_f64()?;
-            (float.fract() == 0.0 && float >= 0.0).then_some(float as u64)
+            (float.fract() == 0.0).then_some(float as i128)
         }
         Value::String(text) => {
             let digits = text.strip_suffix(".0").unwrap_or(text);
             let all_digits = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
-            all_digits.then(|| digits.parse().unwrap_or(u64::MAX))
+            all_digits.then(|| digits.parse().unwrap_or(i128::MAX))
         }
         _ => None,
     }
@@ -194,9 +236,9 @@ fn whole_count(value: &Value) -> Option<u64> {
 
 /// That second in UTC, as YYYY-MM-DDTHH:MM:SS.000Z. The day comes from
 /// chrono's calendar, and the rest is written here.
-fn utc(seconds: u64) -> String {
+fn utc(seconds: i128) -> String {
     let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("the epoch");
-    let day = epoch + Days::new(seconds / 86_400);
+    let day = epoch + Days::new((seconds / 86_400) as u64);
     let second = seconds % 86_400;
 
     format!(
@@ -319,12 +361,12 @@ impl Oracle for Datetimes {
     type History = Stamp;
     type Expected = String;
 
-    /// Whole seconds: the second of a whole count. No datetime: "" for a
-    /// count past the range of chrono, and for every other value.
+    /// Whole seconds: the second of a whole count in the range. No datetime:
+    /// "" for every other value.
     fn model(&self, stamp: &Stamp, _trace: &Trace) -> String {
         let count = upstream(stamp).as_ref().and_then(whole_count);
         match count {
-            Some(seconds) if seconds <= last_second_of_chrono() => utc(seconds),
+            Some(seconds @ 0..=LAST_SECOND_OF_9999) => utc(seconds),
             _ => String::new(),
         }
     }
@@ -372,7 +414,10 @@ impl Oracle for Datetimes {
 
     fn reached(&self, stamp: &Stamp, _trace: &Trace, _owed: &String) -> Vec<String> {
         let written = &stamp.written;
-        let in_range = stamp.seconds <= LAST_SECOND_OF_9999;
+        let seconds = stamp.seconds;
+        let first = first_second_of_chrono();
+        let last = last_second_of_chrono();
+        let in_range = (0..=LAST_SECOND_OF_9999).contains(&seconds);
         let whole = matches!(
             written,
             Written::Number | Written::ZeroFraction | Written::Digits | Written::DotZero
@@ -396,14 +441,19 @@ impl Oracle for Datetimes {
             ),
             (NO_VALUE, matches!(written, Written::Absent | Written::Null)),
             (NOT_A_NUMBER, matches!(written, Written::NotANumber(_))),
+            (BEFORE_1970, whole && (first..0).contains(&seconds)),
             (
-                PAST_CHRONO,
-                whole && stamp.seconds > last_second_of_chrono(),
+                AFTER_9999,
+                whole && (LAST_SECOND_OF_9999 + 1..=last).contains(&seconds),
             ),
-            (THE_FIRST_SECOND, whole && stamp.seconds == 0),
+            (BEFORE_CHRONO, whole && seconds < first),
+            (PAST_CHRONO, whole && seconds > last),
+            (THE_FIRST_SECOND, whole && seconds == 0),
+            (THE_LAST_SECOND, whole && seconds == LAST_SECOND_OF_9999),
+            (THE_LAST_SECOND_OF_1969, whole && seconds == -1),
             (
-                THE_LAST_SECOND,
-                whole && stamp.seconds == LAST_SECOND_OF_9999,
+                THE_FIRST_SECOND_OF_10000,
+                whole && seconds == LAST_SECOND_OF_9999 + 1,
             ),
         ])
     }
@@ -423,13 +473,20 @@ fn not_numbers() -> Vec<Value> {
     ]
 }
 
-/// A count from the edges, from the whole range to the end of 9999, or past
-/// chrono, written in one of the ways upstream writes it, or another value.
+/// A count from the edges, the ends, the range, before 1970 or after 9999
+/// inside the range of chrono, or past either end of chrono, written in one
+/// of the ways upstream writes it, or another value.
 fn stamps() -> impl Strategy<Value = Stamp> {
+    let first = first_second_of_chrono();
+    let last = last_second_of_chrono();
     let seconds = prop_oneof![
-        select(EDGES.to_vec()),
-        0..=LAST_SECOND_OF_9999,
-        (last_second_of_chrono() + 1)..=u64::MAX,
+        2 => select(EDGES.to_vec()),
+        1 => select(ends()),
+        2 => 0..=LAST_SECOND_OF_9999,
+        1 => first..0,
+        1 => (LAST_SECOND_OF_9999 + 1)..=last,
+        1 => i128::from(i64::MIN)..first,
+        1 => (last + 1)..=i128::from(u64::MAX),
     ];
     let written = prop_oneof![
         3 => Just(Written::Number),
@@ -447,23 +504,38 @@ fn stamps() -> impl Strategy<Value = Stamp> {
     (seconds, written).prop_map(|(seconds, written)| Stamp { seconds, written })
 }
 
-/// The count of the base, brought into the range to the end of 9999.
+/// The count of the base, brought into the range.
 fn writing(base: &Stamp, written: Written) -> Stamp {
-    Stamp {
-        seconds: base.seconds % (LAST_SECOND_OF_9999 + 1),
-        written,
-    }
+    at(base.seconds.rem_euclid(LAST_SECOND_OF_9999 + 1), written)
+}
+
+/// A count of the base before 1970, from -1 to -253402300800, inside the
+/// range of chrono.
+fn before_1970(base: &Stamp, written: Written) -> Stamp {
+    let seconds = -1 - base.seconds.rem_euclid(LAST_SECOND_OF_9999 + 1);
+    at(seconds, written)
+}
+
+/// A count of the base after 9999, up to the end of chrono.
+fn after_9999(base: &Stamp, written: Written) -> Stamp {
+    let after = last_second_of_chrono() - LAST_SECOND_OF_9999;
+    let seconds = LAST_SECOND_OF_9999 + 1 + base.seconds.rem_euclid(after);
+    at(seconds, written)
+}
+
+/// A count of the base before the range of chrono.
+fn before_chrono(base: &Stamp, written: Written) -> Stamp {
+    let seconds = first_second_of_chrono() - 1 - base.seconds.rem_euclid(1_000);
+    at(seconds, written)
 }
 
 /// A count of the base past the range of chrono.
 fn past_chrono(base: &Stamp, written: Written) -> Stamp {
-    Stamp {
-        seconds: last_second_of_chrono() + 1 + base.seconds % 1_000,
-        written,
-    }
+    let seconds = last_second_of_chrono() + 1 + base.seconds.rem_euclid(1_000);
+    at(seconds, written)
 }
 
-fn at(seconds: u64, written: Written) -> Stamp {
+fn at(seconds: i128, written: Written) -> Stamp {
     Stamp { seconds, written }
 }
 
@@ -472,9 +544,9 @@ oracle_property!(
     Property {
         id: "datetime-form",
         law: Law {
-            statement: "For every upstream block_timestamp that is a whole count of seconds from 0 to 253402300799, as a JSON number with no fraction or as ASCII digits with or without one `.0` ending, block_datetime of a record, of Record::numbers, of a transfer, and of the pulse feed, and latest_transfer_datetime of Record::owners, are that second in UTC as YYYY-MM-DDTHH:MM:SS.000Z. For every other value, no field, null, empty text, text that is not digits, a bool, a list, an object, a fraction, or a whole count past the range of chrono, each of them is the empty string",
-            authority: "Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: every datetime of the SDK is UTC in the form YYYY-MM-DDTHH:MM:SS.000Z, and a timestamp that is not a whole count of seconds gives an empty string",
-            limits: "counts below 0 and from 253402300800 to the end of chrono's range are not generated; neither is text with a sign, leading zeros, white space, an exponent, digits of another script, or more than one zero after the point; the pulse feed is observed only for a present value, because an event without block_timestamp fails the whole response; the record and its transfer carry the same value, so it says nothing about which one latest_transfer_datetime reads",
+            statement: "For every upstream block_timestamp that is a whole count of seconds from 0 to 253402300799, as a JSON number with no fraction or as ASCII digits with or without one `.0` ending, block_datetime of a record, of Record::numbers, of a transfer, and of the pulse feed, and latest_transfer_datetime of Record::owners, are that second in UTC as YYYY-MM-DDTHH:MM:SS.000Z. For every other value, no field, null, empty text, text that is not digits, a bool, a list, an object, a fraction, a negative count, or a count past 253402300799, each of them is the empty string",
+            authority: "Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: every datetime of the SDK is UTC in the form YYYY-MM-DDTHH:MM:SS.000Z, and a timestamp that is not a whole count of seconds gives an empty string; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: a block timestamp is a whole count of seconds from 0 to 253402300799, the last second of year 9999; any other value gives an empty string",
+            limits: "counts below -9223372036854775808 and past 18446744073709551615, where the integers of a JSON number end, are not generated; neither is text with a plus sign, a minus sign before a count of zero such as \"-0\", leading zeros, white space, an exponent, digits of another script, or more than one zero after the point; the pulse feed is observed only for a present value, because an event without block_timestamp fails the whole response; the record and its transfer carry the same value, so it says nothing about which one latest_transfer_datetime reads",
         },
         owns: &[
             "src/normalize.rs#timestamp_to_datetime",
@@ -491,9 +563,14 @@ oracle_property!(
             .state(A_FRACTION)
             .state(NO_VALUE)
             .state(NOT_A_NUMBER)
+            .state(BEFORE_1970)
+            .state(AFTER_9999)
+            .state(BEFORE_CHRONO)
             .state(PAST_CHRONO)
             .state(THE_FIRST_SECOND)
             .state(THE_LAST_SECOND)
+            .state(THE_LAST_SECOND_OF_1969)
+            .state(THE_FIRST_SECOND_OF_10000)
             .constructed("a whole number", &[A_WHOLE_NUMBER], |base| {
                 writing(base, Written::Number)
             })
@@ -522,6 +599,24 @@ oracle_property!(
             .constructed("empty text", &[NOT_A_NUMBER], |base| {
                 writing(base, Written::NotANumber(json!("")))
             })
+            .constructed("a negative number", &[BEFORE_1970], |base| {
+                before_1970(base, Written::Number)
+            })
+            .constructed("negative digits", &[BEFORE_1970], |base| {
+                before_1970(base, Written::Digits)
+            })
+            .constructed("a number after 9999", &[AFTER_9999], |base| {
+                after_9999(base, Written::Number)
+            })
+            .constructed("digits after 9999", &[AFTER_9999], |base| {
+                after_9999(base, Written::Digits)
+            })
+            .constructed("a number before chrono", &[BEFORE_CHRONO], |base| {
+                before_chrono(base, Written::Number)
+            })
+            .constructed("digits before chrono", &[BEFORE_CHRONO], |base| {
+                before_chrono(base, Written::Digits)
+            })
             .constructed("digits past chrono", &[PAST_CHRONO], |base| {
                 past_chrono(base, Written::Digits)
             })
@@ -535,6 +630,21 @@ oracle_property!(
                 "the last second of 9999",
                 &[THE_LAST_SECOND, A_WHOLE_NUMBER],
                 |_| at(LAST_SECOND_OF_9999, Written::Number),
+            )
+            .constructed(
+                "the last second of 1969 as digits",
+                &[THE_LAST_SECOND_OF_1969, BEFORE_1970],
+                |_| at(-1, Written::Digits),
+            )
+            .constructed(
+                "the first second of 10000",
+                &[THE_FIRST_SECOND_OF_10000, AFTER_9999],
+                |_| at(LAST_SECOND_OF_9999 + 1, Written::Number),
+            )
+            .fixed(
+                "-62167219201",
+                at(-62_167_219_201, Written::Number),
+                &[BEFORE_1970],
             )
             .fixed(
                 "1700000000",
@@ -594,5 +704,23 @@ oracle_property!(
         NO_DATETIME,
         HistoryRef::Constructed("a count with a unit"),
         |trace, _| trace.replace("owners after a transfer", "xyzzy"),
+    )
+    .calibrate_trace(
+        "the year +10000 for the first second after 9999",
+        NO_DATETIME,
+        HistoryRef::Constructed("the first second of 10000"),
+        |trace, _| trace.replace("record", "+10000-01-01T00:00:00.000Z"),
+    )
+    .calibrate_trace(
+        "the year -0001 for a count before the year 0",
+        NO_DATETIME,
+        HistoryRef::Fixed("-62167219201"),
+        |trace, _| trace.replace("pulse", "-0001-12-31T23:59:59.000Z"),
+    )
+    .calibrate_trace(
+        "a second of 1969 for negative digits",
+        NO_DATETIME,
+        HistoryRef::Constructed("the last second of 1969 as digits"),
+        |trace, _| trace.replace("numbers", "1969-12-31T23:59:59.000Z"),
     )
 );

@@ -73,20 +73,22 @@ fn value_to_string(v: &serde_json::Value) -> String {
     }
 }
 
+/// 9999-12-31T23:59:59Z, the last second that `YYYY-MM-DDTHH:MM:SS.000Z` can write.
+const LAST_SECOND_OF_9999: i64 = 253_402_300_799;
+
 /// Convert a unix timestamp in whole seconds to UTC as `YYYY-MM-DDTHH:MM:SS.000Z`.
 ///
-/// A `.0` ending counts as whole. Any other timestamp that is not a whole count
-/// of seconds, or that chrono cannot represent, gives an empty string.
+/// A `.0` ending counts as whole. A timestamp that is not a whole count of
+/// seconds from 0 to the last second of 9999 gives an empty string.
 pub(crate) fn timestamp_to_datetime(timestamp_str: &str) -> String {
-    let Ok(ts) = strip_trailing_dot_zero(timestamp_str).parse::<i64>() else {
+    let ts = strip_trailing_dot_zero(timestamp_str).parse::<i64>();
+    let Ok(ts @ 0..=LAST_SECOND_OF_9999) = ts else {
         return String::new();
     };
 
-    let dt = DateTime::<Utc>::from_timestamp(ts, 0);
-    match dt {
-        Some(d) => d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        None => String::new(),
-    }
+    DateTime::<Utc>::from_timestamp(ts, 0)
+        .expect("chrono holds every second from 0 to the end of 9999")
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// Whether the record has a transfer other than its creation event, which is
