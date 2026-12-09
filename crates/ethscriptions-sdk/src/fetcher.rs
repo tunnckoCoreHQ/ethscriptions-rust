@@ -32,6 +32,22 @@ pub fn fmt_num(v: f64) -> String {
     }
 }
 
+/// Cost of `gas_needed` gas at a gas price in gwei, in wei, ETH, and USD.
+///
+/// The chain takes a gas price in whole wei, so the price is rounded to the nearest wei.
+pub fn cost_breakdown(gas_needed: u64, gas_price_gwei: f64, eth_price: f64) -> CostBreakdown {
+    let gas_price_wei = (gas_price_gwei * 1_000_000_000.0).round() as u128;
+    let cost_wei = u128::from(gas_needed) * gas_price_wei;
+    let cost_eth = cost_wei as f64 / 1_000_000_000_000_000_000.0;
+    let cost_usd = cost_eth * eth_price;
+
+    CostBreakdown {
+        wei: cost_wei.to_string(),
+        eth: fmt_num(cost_eth),
+        usd: fmt_num(cost_usd),
+    }
+}
+
 fn list_error(failure: Failure) -> ApiError {
     match failure {
         Failure::Send(e) => ApiError::upstream_error(format!("Fetch failed unexpectedly: {e}")),
@@ -366,18 +382,9 @@ impl Client {
             ))
         })?;
 
-        let total_gas_wei = gas_price_gwei * 1_000_000_000.0;
-        let cost_wei = gas_needed as f64 * total_gas_wei;
-        let cost_eth = cost_wei / 1_000_000_000_000_000_000.0;
-        let cost_usd = cost_eth * eth_price;
-
         Ok(EstimateCostResult {
             prices,
-            cost: CostBreakdown {
-                wei: fmt_num(cost_wei),
-                eth: fmt_num(cost_eth),
-                usd: fmt_num(cost_usd),
-            },
+            cost: cost_breakdown(gas_needed, gas_price_gwei, eth_price),
             meta: CostMeta {
                 gas_needed: gas_needed.to_string(),
                 input_length: data.len().to_string(),
