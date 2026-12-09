@@ -497,21 +497,24 @@ fn split_fields(fields: Option<&str>) -> Vec<String> {
 }
 
 /// Format a numeric string with delimiter (e.g. `"1234567"` -> `"1,234,567"`).
+///
+/// Only the digits before the point are grouped. A leading sign and the
+/// fractional part stay as they are (e.g. `"-1234.5"` -> `"-1,234.5"`).
 pub fn numfmt(x: &str, delim: &str) -> String {
-    if x.is_empty() {
-        return String::new();
-    }
+    let unsigned = x.strip_prefix(['-', '+']).unwrap_or(x);
+    let sign = &x[..x.len() - unsigned.len()];
+    let (whole, fraction) = unsigned.split_at(unsigned.find('.').unwrap_or(unsigned.len()));
 
-    let chars: Vec<char> = x.chars().collect();
     let mut result = Vec::new();
-    for (i, ch) in chars.iter().rev().enumerate() {
+    for (i, ch) in whole.chars().rev().enumerate() {
         if i > 0 && i % 3 == 0 {
             result.push(delim.to_string());
         }
         result.push(ch.to_string());
     }
     result.reverse();
-    result.join("")
+
+    format!("{sign}{}{fraction}", result.join(""))
 }
 
 #[cfg(test)]
