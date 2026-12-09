@@ -9,8 +9,9 @@
 //! parse_data_uri(&built)               // Ok((the same bytes, the content type of the header))
 //! parse_data_uri("data:;rule=esip6,a") // Ok((b"a", "text/plain;rule=esip6"))
 //! parse_data_uri("data:,%e2%82%AC")    // Ok((the bytes E2 82 AC, "text/plain;charset=US-ASCII"))
-//! parse_data_uri("data:,50%€")         // Err(..), and no panic
-//! parse_data_uri("data:,%+1")          // Err(..), because "+1" is not two hex digits
+//! parse_data_uri("data:,50%€")         // Ok((b"50%€", ..)), and no panic
+//! parse_data_uri("data:,100% sure")    // Ok((b"100% sure", ..)), because "% " is not an escape
+//! parse_data_uri("data:,%+1")          // Ok((b"%+1", ..)), because "+1" is not two hex digits
 //! parse_data_uri("data:foo,x")         // Err(..), because the protocol rejects a type without "/"
 //! ```
 //!
@@ -63,13 +64,17 @@
 //! URI rule rejects. A caller that breaks this law shows content for
 //! `data:foo,x` or `data:;a=,b;base64,!`, and no ethscription holds it.
 //!
-//! Escapes. For every string in the text form, a `%` without two hex digits
-//! after it is an error, also where the protocol rule accepts the string.
-//! Where the rule accepts it, each `%` with two hex digits after it, in either
-//! letter case, is that byte, and every other byte is itself. A space, a `+`,
-//! and a comma after the first comma are themselves. Decision by Charlike Mike
-//! Reagent (GitHub tunnckoCore), 2026-12-09: a panic is a bug, and so is a
-//! sign that is read as a hex digit.
+//! Escapes. For every string in the text form that the protocol rule accepts,
+//! each `%` with two hex digits after it, in either letter case, is that
+//! byte, and every other byte is itself, also a `%` without two hex digits
+//! after it. A space, a `+`, and a comma after the first comma are
+//! themselves. The URL Standard of WHATWG, section "Percent-encoded bytes",
+//! decodes the same way: "if byte is 0x25 (%) and the next two bytes after
+//! byte in input are not in the ranges 0x30 (0) to 0x39 (9), 0x41 (A) to 0x46
+//! (F), and 0x61 (a) to 0x66 (f), all inclusive, append byte to output".
+//! Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: a panic
+//! is a bug, a sign that is read as a hex digit is a bug, and content such as
+//! `data:,100% sure`, which the protocol accepts, must be readable.
 //!
 //! The model reads only the history. It writes the header, then the form with
 //! an escape table and a base64 writer of its own, it reads an escape with a
@@ -556,7 +561,10 @@ impl Oracle for Parse {
 
         entered(&[
             (A_DECODED_ESCAPE, decoded && !after.is_empty()),
-            (A_BROKEN_ESCAPE, matches!(due, Due::Payload(Payload::Error))),
+            (
+                A_BROKEN_ESCAPE,
+                matches!(due, Due::Payload(_)) && after.iter().any(bare_percent),
+            ),
             (A_CUT_ESCAPE, after.iter().any(|after| after.len() < 2)),
             (
                 NON_ASCII_AFTER_PERCENT,
@@ -581,29 +589,31 @@ impl Oracle for Parse {
     }
 }
 
-/// Escapes: `%` and two hex digits are one byte, every other byte is itself,
-/// and any other `%` is an error.
+/// Escapes: `%` and two hex digits are one byte, and every other byte is
+/// itself, a `%` without two hex digits after it included.
 fn unescape(payload: &str) -> Payload {
     let mut bytes = Vec::new();
     let mut rest = payload.as_bytes();
     while let Some((&byte, after)) = rest.split_first() {
         rest = after;
-        if byte != b'%' {
-            bytes.push(byte);
-            continue;
+        let digits = rest
+            .split_first_chunk::<2>()
+            .and_then(|([high, low], after)| Some((hex_digit(*high)?, hex_digit(*low)?, after)));
+        match (byte, digits) {
+            (b'%', Some((high, low, after))) => {
+                bytes.push(high * 16 + low);
+                rest = after;
+            }
+            _ => bytes.push(byte),
         }
-
-        let Some(([high, low], after)) = rest.split_first_chunk::<2>() else {
-            return Payload::Error;
-        };
-        let (Some(high), Some(low)) = (hex_digit(*high), hex_digit(*low)) else {
-            return Payload::Error;
-        };
-        bytes.push(high * 16 + low);
-        rest = after;
     }
 
     Payload::Bytes(bytes)
+}
+
+/// A `%` that two hex digits do not follow.
+fn bare_percent(after: &&[u8]) -> bool {
+    !matches!(after, [high, low] if high.is_ascii_hexdigit() && low.is_ascii_hexdigit())
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -680,8 +690,8 @@ oracle_property!(
     Property {
         id: "data-uri-parse",
         law: Law {
-            statement: "For every string, parse_data_uri returns Ok or Err and does not panic. For every string that the protocol's data URI rule rejects, it returns Err. For every string that is `data:`, a media type with no comma and no `;base64` ending, a comma, and a payload, a `%` without two hex digits after it is an error, and where the protocol's rule accepts the string, the bytes are the payload with each `%` and two hex digits read as that byte and every other byte as itself",
-            authority: "the Result signature of parse_data_uri in src/encode.rs; tests/payload.rs, the tests parse_reverses_build_for_text and parse_rejects_bad_payload_encoding; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: a panic is a bug, and so is a sign that is read as a hex digit; https://docs.ethscriptions.com/overview/protocol-specification, section How to validate a dataURI, the class DataUri, as tests/data_uri_validity_oracle.rs states it; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: parse_data_uri returns an error for every string that the protocol's data URI rule rejects",
+            statement: "For every string, parse_data_uri returns Ok or Err and does not panic. For every string that the protocol's data URI rule rejects, it returns Err. For every string that is `data:`, a media type with no comma and no `;base64` ending, a comma, and a payload, where the protocol's rule accepts the string, the bytes are the payload with each `%` and two hex digits read as that byte and every other byte as itself, a `%` without two hex digits after it included",
+            authority: "the Result signature of parse_data_uri in src/encode.rs; tests/payload.rs, the tests parse_reverses_build_for_text and parse_keeps_a_percent_without_two_hex_digits; the URL Standard of WHATWG, section 1.3 Percent-encoded bytes; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: a panic is a bug, a sign that is read as a hex digit is a bug, and content such as data:,100% sure, which the protocol accepts, must be readable; https://docs.ethscriptions.com/overview/protocol-specification, section How to validate a dataURI, the class DataUri, as tests/data_uri_validity_oracle.rs states it; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: parse_data_uri returns an error for every string that the protocol's data URI rule rejects",
             limits: "payloads of at most 16 generated parts; it says nothing about the text of an error, about the content type, or about the bytes of a string with `;base64`; a string that the protocol's rule accepts and that is not in the text form has no law beyond a return, such as `data:;base64,x=y,z`, which the protocol accepts and parse_data_uri rejects",
         },
         owns: &["src/encode.rs#parse_data_uri"],
@@ -786,12 +796,18 @@ oracle_property!(
         },
     )
     .calibrate_trace(
-        "a broken escape kept as text",
+        "a percent before a space as an error",
         ESCAPES,
-        HistoryRef::Constructed("two letters that are not hex digits"),
+        HistoryRef::Constructed("a percent, a space, and a multi-byte character"),
+        |trace, _| trace.replace("payload", Payload::Error),
+    )
+    .calibrate_trace(
+        "a percent at the end dropped",
+        ESCAPES,
+        HistoryRef::Constructed("a percent at the end"),
         |trace, input| {
-            let written = input.payload.as_deref()?.as_bytes().to_vec();
-            trace.replace("payload", Payload::Bytes(written))
+            let clean = input.payload.as_deref()?.strip_suffix('%')?;
+            trace.replace("payload", unescape(clean))
         },
     )
 );

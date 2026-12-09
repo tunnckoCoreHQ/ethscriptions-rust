@@ -10,7 +10,8 @@
 //! build_data_uri(b"<?xml version=\"1.0\"?><note/>", &options)
 //!     // "data:text/plain,%3C%3Fxml...", because XML with no <svg start tag is no SVG image
 //! prepare_payload(file, &PrepareInscribeOptions { gzip: true, source: InputSource::File, ..options })
-//!     // the same data_uri and sha as without gzip; calldata the gzip of data_uri
+//!     // the same data_uri and sha as without gzip; calldata the gzip of data_uri when it is smaller
+//!     // calldata the bytes of data_uri when its gzip is not smaller, as for "hello"
 //!     // an error when data_uri is more than 10 times the size of that gzip
 //! prepare_payload(literal, &PrepareInscribeOptions { gzip: true, ..options })
 //!     // calldata is the data URI, because gzip applies to file and stdin input only
@@ -70,14 +71,19 @@
 //! `data_uri_limit` characters of `data_uri`, and then `...` when it left
 //! characters out. `tests/payload.rs` states it.
 //!
-//! Calldata. With `gzip` set and input from a file or stdin, the calldata is
-//! the gzip of `data_uri` and `gzipped_size` is its size, and
+//! Calldata. With `gzip` set and input from a file or stdin,
 //! `prepare_payload` returns an error exactly when `data_uri` is more than 10
-//! times the size of that gzip, so at exactly 10 times the gzip is the
-//! calldata. With no gzip, or with literal input, the calldata is the bytes
-//! of `data_uri`, and `gzipped_size` is `None`. ESIP-7, Specification, states
-//! the form and the ratio. Decision by Charlike Mike Reagent (GitHub
-//! tunnckoCore), 2026-12-09: gzip bytes inside the data URI are not intended.
+//! times the size of its gzip, so at exactly 10 times the gzip is the
+//! calldata. Otherwise the calldata is the gzip of `data_uri` and
+//! `gzipped_size` is its size when the gzip is smaller than `data_uri`, and
+//! the bytes of `data_uri` with `gzipped_size` `None` when it is not. With no
+//! gzip, or with literal input, the calldata is the bytes of `data_uri`, and
+//! `gzipped_size` is `None`. ESIP-7, Specification, states the form and the
+//! ratio. Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09:
+//! gzip bytes inside the data URI are not intended, and gzip that makes the
+//! calldata larger is a bug. A short data URI such as `data:text/plain,hello`
+//! has a gzip of about twice its size, because a gzip file has 18 bytes of
+//! header and trailer.
 //!
 //! The model reads only the history. The grammar writes each input as one
 //! class of content, and an image file with its width and height, so the
@@ -153,6 +159,7 @@ const GZIP_OF_A_LITERAL: &str = "gzip asked for literal input";
 const NO_GZIP: &str = "no gzip";
 const AT_THE_RATIO: &str = "a data URI 10 times the size of its gzip";
 const PAST_THE_RATIO: &str = "a data URI more than 10 times the size of its gzip";
+const GZIP_NOT_SMALLER: &str = "a gzip that is not smaller than its data URI";
 const A_CUT_PREVIEW: &str = "a cut preview";
 const A_WHOLE_PREVIEW: &str = "a whole preview";
 const A_LIMIT_AT_THE_END: &str = "a limit at the end of the data URI";
@@ -399,20 +406,22 @@ fn owed(payload: &Payload) -> Owed {
 }
 
 /// Identity, preview, and calldata of one data URI. ESIP-7 rejects the gzip
-/// when the data URI is more than 10 times its size.
+/// when the data URI is more than 10 times its size, and a gzip that is not
+/// smaller than the data URI is not sent.
 fn promise(payload: &Payload, content_type: &str, data_uri: &str) -> Promise {
+    let plain = Sent {
+        calldata: lower_hex(data_uri.as_bytes()),
+        gzipped_size: None,
+    };
+    let gzip = gzip(data_uri.as_bytes());
     let sent = match gzipped(payload) {
-        false => Some(Sent {
-            calldata: lower_hex(data_uri.as_bytes()),
-            gzipped_size: None,
+        false => Some(plain),
+        true if data_uri.len() > MAX_RATIO * gzip.len() => None,
+        true if gzip.len() >= data_uri.len() => Some(plain),
+        true => Some(Sent {
+            calldata: lower_hex(&gzip),
+            gzipped_size: Some(gzip.len()),
         }),
-        true => {
-            let gzip = gzip(data_uri.as_bytes());
-            (data_uri.len() <= MAX_RATIO * gzip.len()).then(|| Sent {
-                calldata: lower_hex(&gzip),
-                gzipped_size: Some(gzip.len()),
-            })
-        }
     };
 
     Promise {
@@ -633,6 +642,10 @@ impl Oracle for Prepare {
             (NO_GZIP, !payload.gzip),
             (AT_THE_RATIO, gzipped && input && length == at_the_ratio),
             (PAST_THE_RATIO, gzipped && input && length > at_the_ratio),
+            (
+                GZIP_NOT_SMALLER,
+                gzipped && input && gzip(owed.built.as_bytes()).len() >= length,
+            ),
             (A_CUT_PREVIEW, input && payload.data_uri_limit < length),
             (A_WHOLE_PREVIEW, input && payload.data_uri_limit > length),
             (
@@ -989,8 +1002,8 @@ oracle_property!(
     Property {
         id: "payload-prepare",
         law: Law {
-            statement: "For every input and option set, build_data_uri returns the built form of the input bytes with the content type of the input: application/json for a JSON text, which is one object, array, number, string, true, false, or null with optional white space around it; image/svg+xml for other text whose trimmed form starts with `<svg`, or starts with `<?xml` and has an `<svg` start tag, the text `<svg`, after it; text/plain for other text, so XML with no `<svg` start tag is plain text; image/png for bytes with the PNG signature, image/jpeg for bytes with the JPEG signature, and application/octet-stream for other bytes; without a WebP conversion, prepare_payload returns that content type and data_uri; sha is the SHA-256 of data_uri, and size is the count of input bytes. With optimize, PNG or JPEG input that decodes as an image gives content_type image/webp and as data_uri the built form of a WebP image with the same width and height, PNG or JPEG input that does not decode, or decodes as an image wider or taller than 16,383 pixels, gives an error and no panic, and other content is unchanged. data_uri_truncated is the first data_uri_limit characters of data_uri, and then `...` when it left characters out. With gzip set and input from a file or stdin, the calldata is the gzip of data_uri that flate2 writes at its default level, gzipped_size is its size, and prepare_payload returns an error exactly when data_uri is more than 10 times the size of that gzip; otherwise the calldata is the bytes of data_uri and gzipped_size is None",
-            authority: "tests/payload.rs, the tests prepare_builds_and_hashes_the_data_uri to prepare_converts_png_to_webp_when_optimizing and parse_reverses_build_for_text to parse_reverses_build_for_every_byte_value; RFC 2046, section 4.2: the image subtype jpeg is the JPEG format; RFC 8259, section 2: A JSON text is a serialized value; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: text is image/svg+xml only when it is an SVG document; other XML is plain text; ESIP-7, Specification: gzipped calldata has the leading bytes 0x1F8B, is unzipped and then processed normally, and is valid only with a compression ratio of 10 or less; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: gzip bytes inside the data URI are not intended; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, PNG or JPEG input that does not decode as an image is refused; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, an image that WebP cannot hold, wider or taller than 16,383 pixels, is refused",
+            statement: "For every input and option set, build_data_uri returns the built form of the input bytes with the content type of the input: application/json for a JSON text, which is one object, array, number, string, true, false, or null with optional white space around it; image/svg+xml for other text whose trimmed form starts with `<svg`, or starts with `<?xml` and has an `<svg` start tag, the text `<svg`, after it; text/plain for other text, so XML with no `<svg` start tag is plain text; image/png for bytes with the PNG signature, image/jpeg for bytes with the JPEG signature, and application/octet-stream for other bytes; without a WebP conversion, prepare_payload returns that content type and data_uri; sha is the SHA-256 of data_uri, and size is the count of input bytes. With optimize, PNG or JPEG input that decodes as an image gives content_type image/webp and as data_uri the built form of a WebP image with the same width and height, PNG or JPEG input that does not decode, or decodes as an image wider or taller than 16,383 pixels, gives an error and no panic, and other content is unchanged. data_uri_truncated is the first data_uri_limit characters of data_uri, and then `...` when it left characters out. With gzip set and input from a file or stdin, prepare_payload returns an error exactly when data_uri is more than 10 times the size of the gzip of data_uri that flate2 writes at its default level, the calldata is that gzip and gzipped_size is its size when the gzip is smaller than data_uri, and otherwise the calldata is the bytes of data_uri and gzipped_size is None",
+            authority: "tests/payload.rs, the tests prepare_builds_and_hashes_the_data_uri to prepare_converts_png_to_webp_when_optimizing and parse_reverses_build_for_text to parse_reverses_build_for_every_byte_value; RFC 2046, section 4.2: the image subtype jpeg is the JPEG format; RFC 8259, section 2: A JSON text is a serialized value; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: text is image/svg+xml only when it is an SVG document; other XML is plain text; ESIP-7, Specification: gzipped calldata has the leading bytes 0x1F8B, is unzipped and then processed normally, and is valid only with a compression ratio of 10 or less; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: gzip bytes inside the data URI are not intended, and gzip that makes the calldata larger is a bug; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, PNG or JPEG input that does not decode as an image is refused; Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-09: with optimize, an image that WebP cannot hold, wider or taller than 16,383 pixels, is refused",
             limits: "generated image files of at most 8 by 8 pixels as the image encoders write them: PNG in gray, gray and alpha, RGB, and RGBA of 8 or 16 bits, and JPEG in 8-bit gray and RGB, so no palette, interlaced, animated, progressive, or CMYK file; past 8 by 8 pixels only the constructed lines of 16,383 and 16,384 pixels by 1 in 8-bit RGB, so no image of more than 16,384 pixels a side; PNG and JPEG bytes that do not decode are the signature and at most 32 more bytes; the gzip and the SHA-256 come from the libraries that production uses; JSON numbers in the range of f64, so no number such as `1e400`, which serde_json does not read; other generated inputs of at most 100 bytes and constructed ones of at most 4,096",
         },
         owns: &[
@@ -1017,6 +1030,7 @@ oracle_property!(
             .state(NO_GZIP)
             .state(AT_THE_RATIO)
             .state(PAST_THE_RATIO)
+            .state(GZIP_NOT_SMALLER)
             .state(A_CUT_PREVIEW)
             .state(A_WHOLE_PREVIEW)
             .state(A_LIMIT_AT_THE_END)
@@ -1085,8 +1099,8 @@ oracle_property!(
                 gzip_of(base, InputSource::Stdin)
             })
             .constructed("gzip of a repeated word from a file", &[GZIP_OF_A_FILE, TEXT_INPUT], |base| {
-                let words = b"hello hello hello hello hello";
-                gzip_of(&of_class(base, words, "text/plain"), InputSource::File)
+                let words = ["hello"; 20].join(" ");
+                gzip_of(&of_class(base, words.as_bytes(), "text/plain"), InputSource::File)
             })
             .constructed("gzip of a literal", &[GZIP_OF_A_LITERAL], |base| {
                 let input = Payload {
@@ -1099,6 +1113,25 @@ oracle_property!(
                 gzip: false,
                 source: InputSource::File,
                 ..base.clone()
+            })
+            .constructed("gzip of a short text from a file", &[GZIP_NOT_SMALLER, GZIP_OF_A_FILE, TEXT_INPUT], |base| {
+                let word = b"hello".map(|byte| byte + base.bytes.first().copied().unwrap_or(0) % 2);
+                gzip_of(&of_class(base, &word, "text/plain"), InputSource::File)
+            })
+            .constructed("gzip as large as its data URI", &[GZIP_NOT_SMALLER, GZIP_OF_A_FILE, TEXT_INPUT], |base| {
+                let seed = usize::from(base.bytes.first().copied().unwrap_or(0));
+                (1..400)
+                    .map(|length| {
+                        let letters: Vec<u8> = (0..length)
+                            .map(|at| b'a' + u8::try_from((at * at + 7 * at + 13 * seed) % 26).unwrap_or(0))
+                            .collect();
+                        gzip_of(&of_class(base, &letters, "text/plain"), InputSource::File)
+                    })
+                    .find(|payload| {
+                        let data_uri = built_form(payload);
+                        gzip(data_uri.as_bytes()).len() == data_uri.len()
+                    })
+                    .expect("letters whose data URI is as large as its gzip")
             })
             .constructed("gzip at exactly 10 times", &[AT_THE_RATIO, GZIP_OF_A_FILE], |base| {
                 run_at_the_ratio(base, 0)
@@ -1172,6 +1205,18 @@ oracle_property!(
             change_sent(trace, payload, |sent| {
                 sent.calldata = lower_hex(built_form(payload).as_bytes());
                 sent.gzipped_size = None;
+            })
+        },
+    )
+    .calibrate_trace(
+        "a gzip larger than the data URI sent",
+        CALLDATA,
+        HistoryRef::Constructed("gzip of a short text from a file"),
+        |trace, payload| {
+            let gzip = gzip(promised_by(trace, payload)?.ready.data_uri.as_bytes());
+            change_sent(trace, payload, |sent| {
+                sent.calldata = lower_hex(&gzip);
+                sent.gzipped_size = Some(gzip.len());
             })
         },
     )

@@ -90,7 +90,7 @@ pub fn prepare_payload(
     let sha = compute_digest(data_uri.as_bytes());
 
     let gzipped = if options.gzip && options.source != InputSource::Literal {
-        Some(gzip_data_uri(&data_uri)?)
+        gzip_data_uri(&data_uri)?
     } else {
         None
     };
@@ -106,8 +106,9 @@ pub fn prepare_payload(
     })
 }
 
-/// Gzip the whole data URI, as ESIP-7 calldata.
-fn gzip_data_uri(data_uri: &str) -> Result<Vec<u8>, ApiError> {
+/// Gzip the whole data URI, as ESIP-7 calldata, or `None` when the gzip is
+/// not smaller than the data URI.
+fn gzip_data_uri(data_uri: &str) -> Result<Option<Vec<u8>>, ApiError> {
     let gzipped = gzip_bytes(data_uri.as_bytes())?;
     if data_uri.len() > gzipped.len() * MAX_GZIP_RATIO {
         return Err(ApiError::bad_request(format!(
@@ -115,7 +116,7 @@ fn gzip_data_uri(data_uri: &str) -> Result<Vec<u8>, ApiError> {
         )));
     }
 
-    Ok(gzipped)
+    Ok((gzipped.len() < data_uri.len()).then_some(gzipped))
 }
 
 fn truncate_data_uri(data_uri: &str, limit: usize) -> String {
@@ -229,7 +230,7 @@ pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
             .decode(data)
             .map_err(|e| ApiError::internal(format!("Failed to decode base64 data URI: {e}")))?
     } else {
-        percent_decode(data)?
+        percent_decode(data)
     };
 
     if !is_valid_data_uri(uri) {
@@ -241,30 +242,36 @@ pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
     Ok((bytes, content_type))
 }
 
-fn percent_decode(input: &str) -> Result<Vec<u8>, ApiError> {
-    let mut decoded = Vec::with_capacity(input.len());
-    let mut bytes = input.bytes();
+/// Percent-decode as the WHATWG URL Standard does: `%` and two hex digits are
+/// one byte, and a `%` without two hex digits after it stays as it is.
+fn percent_decode(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
 
-    while let Some(byte) = bytes.next() {
-        if byte != b'%' {
-            decoded.push(byte);
-            continue;
+    while index < bytes.len() {
+        let escaped = bytes
+            .get(index + 1..index + 3)
+            .filter(|_| bytes[index] == b'%')
+            .and_then(hex_pair_value);
+        match escaped {
+            Some(value) => {
+                decoded.push(value);
+                index += 3;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
         }
-
-        let value = bytes
-            .next()
-            .zip(bytes.next())
-            .and_then(hex_pair_value)
-            .ok_or_else(|| ApiError::internal("Invalid percent-encoding in data URI payload"))?;
-        decoded.push(value);
     }
 
-    Ok(decoded)
+    decoded
 }
 
-fn hex_pair_value((high, low): (u8, u8)) -> Option<u8> {
-    let high = char::from(high).to_digit(16)?;
-    let low = char::from(low).to_digit(16)?;
+fn hex_pair_value(pair: &[u8]) -> Option<u8> {
+    let high = char::from(pair[0]).to_digit(16)?;
+    let low = char::from(pair[1]).to_digit(16)?;
 
     u8::try_from(high * 16 + low).ok()
 }

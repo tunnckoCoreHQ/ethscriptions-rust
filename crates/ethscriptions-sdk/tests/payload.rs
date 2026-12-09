@@ -122,19 +122,19 @@ fn parse_rejects_a_missing_prefix_or_comma() {
 }
 
 #[test]
-fn parse_rejects_bad_payload_encoding() {
+fn parse_rejects_bad_base64() {
     assert!(
         error_text("data:text/plain;base64,!!!invalid!!!")
             .starts_with("Internal error: Failed to decode base64 data URI: ")
     );
-    assert_eq!(
-        error_text("data:,abc%4"),
-        "Internal error: Invalid percent-encoding in data URI payload"
-    );
-    assert_eq!(
-        error_text("data:,%zz"),
-        "Internal error: Invalid percent-encoding in data URI payload"
-    );
+}
+
+#[test]
+fn parse_keeps_a_percent_without_two_hex_digits() {
+    for text in ["abc%4", "%zz", "100% sure", "%"] {
+        let (bytes, _) = parse_data_uri(&format!("data:,{text}")).unwrap();
+        assert_eq!(bytes, text.as_bytes());
+    }
 }
 
 #[test]
@@ -163,8 +163,8 @@ fn prepare_ignores_gzip_for_literal_input() {
 
 #[test]
 fn prepare_gzips_the_calldata_of_file_and_stdin_input() {
-    let input = b"hello hello hello hello hello";
-    let expected = "data:text/plain,hello%20hello%20hello%20hello%20hello";
+    let input = ["hello"; 20].join(" ");
+    let expected = format!("data:text/plain,{}", ["hello"; 20].join("%20"));
 
     for source in [InputSource::File, InputSource::Stdin] {
         let options = PrepareInscribeOptions {
@@ -172,7 +172,7 @@ fn prepare_gzips_the_calldata_of_file_and_stdin_input() {
             gzip: true,
             ..PrepareInscribeOptions::default()
         };
-        let prepared = prepare_payload(input, &options).unwrap();
+        let prepared = prepare_payload(input.as_bytes(), &options).unwrap();
         assert_eq!(prepared.content_type, "text/plain");
         assert_eq!(prepared.data_uri, expected);
         assert_eq!(prepared.sha, compute_digest(expected.as_bytes()));
@@ -181,6 +181,18 @@ fn prepare_gzips_the_calldata_of_file_and_stdin_input() {
         assert_eq!(prepared.gzipped_size, Some(prepared.calldata.len()));
         assert_eq!(prepared.size, input.len());
     }
+}
+
+#[test]
+fn prepare_sends_the_data_uri_when_gzip_is_not_smaller() {
+    let options = PrepareInscribeOptions {
+        source: InputSource::File,
+        gzip: true,
+        ..PrepareInscribeOptions::default()
+    };
+    let prepared = prepare_payload(b"hello", &options).unwrap();
+    assert_eq!(prepared.calldata, b"data:text/plain,hello");
+    assert_eq!(prepared.gzipped_size, None);
 }
 
 #[test]
