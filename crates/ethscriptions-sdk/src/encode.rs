@@ -196,7 +196,9 @@ pub fn percent_encode_bytes(bytes: &[u8]) -> String {
 
 /// Parse a `data:` URI into raw bytes and content type.
 ///
-/// Supports `data:[<mediatype>][;base64],<data>` format.
+/// Supports `data:[<mediatype>][;base64],<data>` format. A mediatype with
+/// parameters and no type gives `text/plain` and those parameters, and no
+/// mediatype gives `text/plain;charset=US-ASCII`.
 pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
     let rest = uri
         .strip_prefix("data:")
@@ -212,10 +214,10 @@ pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
     } else {
         meta
     };
-    let content_type = if content_type.is_empty() {
-        "text/plain;charset=US-ASCII"
-    } else {
-        content_type
+    let content_type = match content_type {
+        "" => "text/plain;charset=US-ASCII".to_string(),
+        parameters if parameters.starts_with(';') => format!("text/plain{parameters}"),
+        content_type => content_type.to_string(),
     };
 
     let bytes = if is_base64 {
@@ -226,7 +228,7 @@ pub fn parse_data_uri(uri: &str) -> Result<(Vec<u8>, String), ApiError> {
         percent_decode(data)?
     };
 
-    Ok((bytes, content_type.to_string()))
+    Ok((bytes, content_type))
 }
 
 fn percent_decode(input: &str) -> Result<Vec<u8>, ApiError> {

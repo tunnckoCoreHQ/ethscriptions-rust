@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 8e222cfdb8243e549451fd7273664061d17e55ec5994199cb46abdc6f6ffc8ff # shrinks to Input { uri: "data:,%+0", payload: Some("%+0") }
+cc 60ad01d0b696b2c02aebacf307b22ae7966d7cb3ee6f84d9a48e63507a155eec # shrinks to Built { bytes: [], content_type: "text/plain", skip_content_type: true, esip6: true }
