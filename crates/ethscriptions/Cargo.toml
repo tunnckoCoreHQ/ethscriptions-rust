@@ -12,7 +12,7 @@ name = "eths"
 path = "src/main.rs"
 
 [dependencies]
-ethscriptions-sdk = { version = "0.0.0", path = "../ethscriptions-sdk" }
+ethscriptions-sdk = { version = "0.1.0", path = "../ethscriptions-sdk" }
 clap = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
