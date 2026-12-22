@@ -1,0 +1,23 @@
+name: Update the release PR
+description: Opens or updates the release PR from the changesets that wait. Needs a clean checkout of master with the full history.
+
+outputs:
+  updated:
+    description: Whether there is a release PR now.
+    value: ${{ steps.sampo.outputs.released }}
+
+runs:
+  using: composite
+  steps:
+    # Sampo makes the release branch again from master on every run, with
+    # one commit. GitHub creates that commit and signs it, because `master`
+    # takes only signed commits.
+    - id: sampo
+      name: Open or update the release PR
+      uses: bruits/sampo/crates/sampo-github-action@cargo-sampo-github-action-v0.25.0
+      with:
+        pr-branch: release/master
+        pr-title: "chore: release ethscriptions-rust"
+        commit-via-api: true
+      env:
+        GITHUB_TOKEN: ${{ github.token }}

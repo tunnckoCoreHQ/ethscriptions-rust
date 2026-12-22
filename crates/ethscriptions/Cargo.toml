@@ -1,14 +1,18 @@
 [package]
-name = "ethscriptions-cli"
-version = "0.1.0"
-edition = "2024"
+name = "ethscriptions"
+description = "The CLI eths, to inscribe, read, and validate Ethscriptions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
 
 [[bin]]
 name = "eths"
 path = "src/main.rs"
 
 [dependencies]
-ethscriptions-sdk = { path = "../ethscriptions-sdk" }
+ethscriptions-sdk = { version = "0.0.0", path = "../ethscriptions-sdk" }
 clap = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
