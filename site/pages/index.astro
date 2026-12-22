@@ -1,0 +1,59 @@
+---
+import PageLayout from "blume/components/layout/PageLayout.astro";
+import data from "blume:data";
+
+const { config } = data;
+const action = "inline-flex h-11 items-center rounded-xl px-5 text-[0.9375rem] font-semibold";
+const code = "overflow-x-auto rounded-xl border border-border p-4 text-sm leading-relaxed";
+
+const title = "eths: Ethscriptions from your terminal";
+const example = `$ eths get 123 --only creator,content_type
+{"content_type":"image/png","creator":"0xad960103b06bee6fed0834bf6ca32c853daa9d0c"}
+
+$ eths encode --data-uri --raw "hello"
+data:text/plain,hello
+
+$ eths sha --name wgw | eths validate sha256
+true`;
+
+const features = [
+  { name: "Read", text: "Fetch an ethscription, its content, its attachment, and its transfers. List them by creator, owner, or content type." },
+  { name: "Check", text: "Find out if content is already inscribed, and what an inscription costs, before you send anything." },
+  { name: "Inscribe", text: "Send content as calldata or as EIP-4844 blobs. A dry run checks the content, the signer, and the cost first." },
+  { name: "Script", text: "The output is JSON, and most commands read stdin, so they work in a pipe. The library ethscriptions-sdk does the same from Rust." },
+];
+---
+
+<PageLayout
+  site={{ title: config.title, description: config.description }}
+  logo={config.logo}
+  banner={config.banner}
+  analytics={config.analytics}
+  navigation={data.navigation}
+  favicon={config.favicon}
+  fontCssVars={data.fontCssVars}
+  themeMode={config.theme.mode}
+  searchEnabled={config.search.enabled}
+  siteUrl={config.site}
+  ogEnabled={config.og.enabled}
+  page={{ title, description: config.description }}
+>
+  <section class="mx-auto w-[min(100%_-_3rem,64rem)] py-20 lg:py-32">
+    <h1 class="text-[clamp(2.25rem,6vw,4rem)] leading-[1.05] font-bold tracking-[-0.035em] text-balance">Ethscriptions from your terminal</h1>
+    <p class="mt-6 max-w-[60ch] text-lg leading-relaxed text-muted-foreground text-pretty">The CLI <code>eths</code> inscribes, reads, and validates Ethscriptions. The library <code>ethscriptions-sdk</code> does the same from Rust.</p>
+    <pre class={`${code} mt-8`} tabindex="0"><code>cargo install --locked ethscriptions</code></pre>
+    <div class="mt-6 flex flex-wrap gap-3">
+      <a class={`${action} bg-accent text-accent-foreground`} href="/docs">Read the docs</a>
+      <a class={`${action} border border-border`} href="https://github.com/tunnckoCoreHQ/ethscriptions-rust">GitHub</a>
+    </div>
+    <pre class={`${code} mt-16`} tabindex="0"><code>{example}</code></pre>
+    <div class="mt-16 grid gap-10 sm:grid-cols-2">
+      {features.map((feature) => (
+        <div>
+          <h2 class="text-xl font-semibold">{feature.name}</h2>
+          <p class="mt-2 leading-relaxed text-muted-foreground">{feature.text}</p>
+        </div>
+      ))}
+    </div>
+  </section>
+</PageLayout>

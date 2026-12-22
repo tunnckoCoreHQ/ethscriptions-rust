@@ -1,7 +1,11 @@
 [package]
 name = "ethscriptions-sdk"
-version = "0.1.0"
-edition = "2024"
+description = "A library to inscribe, read, and validate Ethscriptions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
 
 [dependencies]
 reqwest = { workspace = true }
